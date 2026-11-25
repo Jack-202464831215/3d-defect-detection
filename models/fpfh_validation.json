@@ -1,0 +1,147 @@
+{
+  "model_id": "278402545a8ed85cc4368f97",
+  "feature_id": "fpfh-v1-add00d748bbf820ac216",
+  "train_frames": 223,
+  "bank_size": 20000,
+  "fit_seconds": 317.9942096659943,
+  "validation": [
+    {
+      "sample_id": "e630a5564b101eb1242c646c",
+      "image_score": 107.20450592041016,
+      "valid_points": 99909,
+      "predict_seconds": 13.518668916993192
+    },
+    {
+      "sample_id": "aa7068ac71cacb9092aa9450",
+      "image_score": 126.36700439453125,
+      "valid_points": 99462,
+      "predict_seconds": 13.593490125000244
+    },
+    {
+      "sample_id": "314374e2ce31aaac69725f03",
+      "image_score": 105.88440704345703,
+      "valid_points": 99129,
+      "predict_seconds": 15.594740957996692
+    },
+    {
+      "sample_id": "132e15914c81e51b06c251a5",
+      "image_score": 105.81021881103516,
+      "valid_points": 100685,
+      "predict_seconds": 10.039777250000043
+    },
+    {
+      "sample_id": "7619835bc61196c2bfd28ca2",
+      "image_score": 131.06813049316406,
+      "valid_points": 98850,
+      "predict_seconds": 14.712717166999937
+    },
+    {
+      "sample_id": "67cdfc903151177250a2c9e9",
+      "image_score": 94.23281860351562,
+      "valid_points": 99722,
+      "predict_seconds": 8.28234416700434
+    },
+    {
+      "sample_id": "79fe80bb07cbcb0dd7d5d03a",
+      "image_score": 105.85140991210938,
+      "valid_points": 99319,
+      "predict_seconds": 7.720091333001619
+    },
+    {
+      "sample_id": "b554b4986f7d2378154bac61",
+      "image_score": 98.09452056884766,
+      "valid_points": 100023,
+      "predict_seconds": 8.725459374996717
+    },
+    {
+      "sample_id": "d278782ee472e0bc906c0602",
+      "image_score": 101.93607330322266,
+      "valid_points": 98616,
+      "predict_seconds": 10.547753750011907
+    },
+    {
+      "sample_id": "743020e62fa07978f26f99ff",
+      "image_score": 128.26080322265625,
+      "valid_points": 100667,
+      "predict_seconds": 9.715004207988386
+    },
+    {
+      "sample_id": "078729c8c0455f8fbbf422c6",
+      "image_score": 117.0374984741211,
+      "valid_points": 99266,
+      "predict_seconds": 8.05670020901016
+    },
+    {
+      "sample_id": "452243feb9e263effe72fee0",
+      "image_score": 135.7629852294922,
+      "valid_points": 100704,
+      "predict_seconds": 12.067315207998035
+    },
+    {
+      "sample_id": "02b9f2df29dcde2a1d368734",
+      "image_score": 107.57131958007812,
+      "valid_points": 98873,
+      "predict_seconds": 9.287507833985728
+    },
+    {
+      "sample_id": "15205a8899ff7ce5126d9213",
+      "image_score": 91.59791564941406,
+      "valid_points": 98277,
+      "predict_seconds": 13.940887959004613
+    },
+    {
+      "sample_id": "59e54c456255b604b014cd00",
+      "image_score": 97.48990631103516,
+      "valid_points": 100459,
+      "predict_seconds": 7.654210833992693
+    },
+    {
+      "sample_id": "fd0edf6214521e7910e04baf",
+      "image_score": 123.76154327392578,
+      "valid_points": 98607,
+      "predict_seconds": 15.41225745799602
+    },
+    {
+      "sample_id": "d5c8a85f0bed9abeb2a0ba5a",
+      "image_score": 122.0772476196289,
+      "valid_points": 100665,
+      "predict_seconds": 10.960373167006765
+    },
+    {
+      "sample_id": "15aa64415ff2c4b8f8c75665",
+      "image_score": 77.48812866210938,
+      "valid_points": 100301,
+      "predict_seconds": 8.351534792003804
+    },
+    {
+      "sample_id": "fa4db0241faee5e8a245702f",
+      "image_score": 102.0300064086914,
+      "valid_points": 101256,
+      "predict_seconds": 7.052824375001364
+    },
+    {
+      "sample_id": "1c39ee6f0450ef90014f127f",
+      "image_score": 97.96732330322266,
+      "valid_points": 99357,
+      "predict_seconds": 7.8558964999974705
+    },
+    {
+      "sample_id": "9d0b681db18dc862ef268e0b",
+      "image_score": 108.76202392578125,
+      "valid_points": 99860,
+      "predict_seconds": 12.575045709003462
+    },
+    {
+      "sample_id": "f2d7f6dfa41eb504a9c16156",
+      "image_score": 100.3340835571289,
+      "valid_points": 99356,
+      "predict_seconds": 12.742110166000202
+    },
+    {
+      "sample_id": "05c328e007fb78f3f81db628",
+      "image_score": 108.8013916015625,
+      "valid_points": 101016,
+      "predict_seconds": 12.534285375004401
+    }
+  ]
+}

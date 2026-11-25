@@ -1,0 +1,52 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# 虚拟环境
+.venv/
+venv/
+env/
+ENV/
+.conda/
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 数据集（体积大，且受 CC BY-NC-SA 4.0 约束，不得入库）
+data/*
+!data/README.md
+*.tar.xz
+*.zip
+*.rar
+!docs/**/*.zip
+
+# 运行产物
+outputs/
+!models/
+runs/
+*.log
+*.tmp
+
+# 大体积中间结果
+*.npy
+*.npz
+!models/*.npz
+
+# 作业打包文件
+handoff/
+*handoff*.zip
+B_part.zip
+mvtec3d-a.rar
+
