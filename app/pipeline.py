@@ -15,6 +15,29 @@ from app.contracts import ContractError, FeatureBundle, Prediction, Sample
 from app.registry import ModuleSet
 
 
+def as_sample(obj) -> Sample:
+    """把 A 返回的对象归一化成契约 Sample（字段同名即可，不拷贝数组）。"""
+    if isinstance(obj, Sample):
+        return obj
+    return Sample(sample_id=obj.sample_id, category=obj.category, rgb=obj.rgb,
+                  points=obj.points, pixel_index=obj.pixel_index,
+                  image_shape=tuple(obj.image_shape),
+                  input_valid_mask=obj.input_valid_mask,
+                  preprocess_id=getattr(obj, "preprocess_id", "unknown"))
+
+
+def as_bundle(obj) -> FeatureBundle:
+    """把 B 返回的对象归一化成契约 FeatureBundle（C 只读取这些属性）。"""
+    if isinstance(obj, FeatureBundle):
+        return obj
+    if isinstance(obj, dict):
+        return FeatureBundle(**obj)
+    return FeatureBundle(sample_id=obj.sample_id, preprocess_id=obj.preprocess_id,
+                         features=obj.features,
+                         feature_valid_mask=obj.feature_valid_mask,
+                         feature_id=obj.feature_id)
+
+
 class Pipeline:
     def __init__(self, modules: ModuleSet, detector=None, config: Optional[dict] = None):
         self.modules = modules
@@ -35,6 +58,11 @@ class Pipeline:
         """返回 (预测结果, 特征包, 诊断信息)。出错时 prediction.status == "error"。"""
         diag: Dict = {"stage": None, "error": None, "traceback": None}
         self.stage_timing = {}
+        try:
+            sample = as_sample(sample)
+        except Exception as exc:                             # noqa: BLE001
+            return None, None, {"stage": "A.normalize", "error": f"A 输出缺字段：{exc}",
+                                "traceback": None}
 
         # --- A 的输出校验 ---
         diag["stage"] = "A.validate"
@@ -49,8 +77,7 @@ class Pipeline:
         diag["stage"] = "B.features"
         try:
             bundle = self._timed("B.features", self.modules.extract_features, sample, **self.cfg)
-            if isinstance(bundle, dict):                     # 允许返回字典，转成数据类
-                bundle = FeatureBundle(**bundle)
+            bundle = as_bundle(bundle)
             bundle.validate(sample)
         except ContractError as exc:
             return self._fail(sample, diag, f"B 输出不符合契约：{exc}", self.stage_timing), None, diag
@@ -93,23 +120,27 @@ class Pipeline:
     # ---------------- 建库 ---------------- #
     def build_bank(self, samples: List[Sample]) -> dict:
         bundles: List[FeatureBundle] = []
+        pairs: List = []
         failures = 0
         t0 = time.perf_counter()
         for s in samples:
             try:
+                s = as_sample(s)
                 s.validate()
-                b = self.modules.extract_features(s, **self.cfg)
-                if isinstance(b, dict):
-                    b = FeatureBundle(**b)
+                b = as_bundle(self.modules.extract_features(s, **self.cfg))
                 b.validate(s)
                 bundles.append(b)
+                pairs.append((s, b))
             except Exception:                                # noqa: BLE001
                 failures += 1
         if not bundles:
             raise RuntimeError("没有任何样本成功提取特征，无法建立特征库")
         self.detector = self.modules.Detector()
         t1 = time.perf_counter()
-        self.detector.fit(bundles)
+        try:
+            self.detector.fit(pairs)          # C 需要 (Sample, FeatureBundle) 配对
+        except TypeError:
+            self.detector.fit(bundles)        # 兼容只接收 bundles 的检测器
         fit_time = time.perf_counter() - t1
         return {"n_samples": len(samples), "n_ok": len(bundles), "n_failed": failures,
                 "feature_time_sec": round(t1 - t0, 2), "fit_time_sec": round(fit_time, 2),

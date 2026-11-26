@@ -29,7 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from app import export, render                      # noqa: E402
 from app.contracts import CONTRACT_VERSION, Prediction, Sample   # noqa: E402
 from app.mocks import build_mock_dataset, make_sample            # noqa: E402
-from app.pipeline import Pipeline                    # noqa: E402
+from app.pipeline import Pipeline, as_sample         # noqa: E402
 from app.registry import load_modules                # noqa: E402
 
 
@@ -39,6 +39,7 @@ def _now() -> str:
 
 def _run_and_export(samples: List[Sample], labels: Optional[List], pipeline: Pipeline,
                     out_dir: str, tag: str = "") -> dict:
+    samples = [as_sample(s) for s in samples]      # A 返回的对象字段同名但方法不同
     preds, rows, items = [], [], []
     t0 = time.perf_counter()
     for i, s in enumerate(samples):
@@ -142,6 +143,49 @@ def cmd_demo_real(args) -> int:
     return 0
 
 
+def cmd_demo_mvtec(args) -> int:
+    """真实 MVTec 数据 + A/B/C 真实模块 + C 交付的模型，端到端跑一遍。"""
+    modules = load_modules("real")
+    if modules.load_detector is None:
+        raise SystemExit("modules/c.py 未提供 load_detector")
+
+    detector = modules.load_detector(model_path=args.model or None, method=args.method)
+    if args.method == "fpfh":
+        import modules.b as _b
+        cfg = _b.pilot_config("fpfh")
+    else:
+        cfg = {"method": "xyz"}
+    pipeline = Pipeline(modules, detector=detector, config=cfg)
+
+    items = modules.list_samples(args.data_root, args.category)
+    tests = [i for i in items if i["split"] == "test"]
+    by_defect = {}
+    for it in tests:
+        by_defect.setdefault(it["defect"], []).append(it)
+    picked = []
+    for d, lst in sorted(by_defect.items()):
+        picked += lst[: args.per_defect]
+    picked = picked[: args.n_test_max]
+
+    print(f"[模块] {modules.name} / 类别 {args.category} / 方法 {args.method}")
+    print(f"[模型] {detector.model_id}  feature={args.method}  样本 {len(picked)} 个")
+
+    samples, labels = [], []
+    for it in picked:
+        samples.append(modules.load_sample(it["path"]))
+        labels.append(it["label"] or "good")
+
+    res = _run_and_export(samples, labels, pipeline, args.out, tag=args.category)
+    meta = res["meta"]
+    meta["note"] = ("真实 MVTec 3D-AD 数据 + A/B/C 真实模块 + C 交付模型；"
+                    f"方法 {args.method}，未做任何抽稀")
+    meta["category"] = args.category
+    meta["method"] = args.method
+    export.write_meta(os.path.join(args.out, "run_meta.json"), meta)
+    print(f"[完成] {args.out}/index.html  ({meta['elapsed_sec']} s)")
+    return 0
+
+
 def cmd_predict(args) -> int:
     modules = load_modules(args.mode)
     if args.mock or modules.is_mock:
@@ -198,6 +242,16 @@ def main(argv=None) -> int:
     p.add_argument("--max-points", type=int, default=30000)
     p.add_argument("--out", default="outputs/bagel_demo")
     p.set_defaults(func=cmd_demo_real)
+
+    p = sub.add_parser("demo-mvtec", help="真实数据 + 真实模块端到端演示")
+    p.add_argument("--data-root", default="data/mvtec3d")
+    p.add_argument("--category", default="cable_gland")
+    p.add_argument("--method", default="xyz", choices=["xyz", "fpfh"])
+    p.add_argument("--model", default="")
+    p.add_argument("--per-defect", type=int, default=2)
+    p.add_argument("--n-test-max", type=int, default=10)
+    p.add_argument("--out", default="outputs/mvtec_demo")
+    p.set_defaults(func=cmd_demo_mvtec)
 
     p = sub.add_parser("predict", help="单样本预测")
     p.add_argument("--path", default="")

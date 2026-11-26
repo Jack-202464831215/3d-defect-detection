@@ -97,7 +97,7 @@ def collect_row(sample: Sample, pred: Prediction, gt: Optional[str] = None) -> D
     row = {"sample_id": sample.sample_id, "category": sample.category,
            "image_score": round(float(pred.image_score), 6),
            "status": pred.status, "model_id": pred.model_id,
-           "n_points": sample.n_points}
+           "n_points": int(len(sample.points))}
     for k, v in (pred.timing or {}).items():
         row[f"t_{k}"] = round(float(v), 4)
     if gt:

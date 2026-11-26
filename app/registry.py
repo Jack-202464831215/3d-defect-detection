@@ -38,6 +38,8 @@ class ModuleSet:
     extract_features: object
     Detector: object
     note: str = ""
+    load_detector: object = None
+    list_samples: object = None
 
 
 def _try_import(modname: str):
@@ -68,4 +70,5 @@ def load_modules(mode: str = "auto") -> ModuleSet:
                          mocks.MockDetector, "未找到 modules/，已回退到模拟实现")
 
     return ModuleSet("real", False, a.load_sample, b.extract_features, c.Detector,
-                     "使用 modules/ 下的真实实现")
+                     "使用 modules/ 下的真实实现", getattr(c, "load_detector", None),
+                     getattr(a, "list_samples", None))

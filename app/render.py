@@ -39,7 +39,7 @@ def make_figure(sample: Sample, pred: Prediction,
                 size: Tuple[float, float] = (13.0, 4.2)):
     """返回 matplotlib Figure（不落盘，便于嵌入 HTML 或直接显示）。"""
     fig = plt.figure(figsize=size, dpi=110)
-    gs = fig.add_gridspec(1, 4, width_ratios=[1.0, 1.2, 1.05, 1.05], wspace=0.42)
+    gs = fig.add_gridspec(1, 4, width_ratios=[1.0, 1.2, 1.0, 1.1], wspace=0.3)
 
     # ---- 1. 输入 RGB ----
     ax0 = fig.add_subplot(gs[0, 0])
@@ -61,22 +61,21 @@ def make_figure(sample: Sample, pred: Prediction,
     span = np.maximum(span, span.max() * 0.12)
     ax1.set_box_aspect(tuple(span / span.max()))
     ax1.set_xticks([]); ax1.set_yticks([]); ax1.set_zticks([])
-    ax1.set_title(f"点云 {sample.n_points:,} 点" +
+    ax1.set_title(f"点云 {len(sample.points):,} 点" +
                   (f"（显示 {len(pts):,}）" if idx is not None else ""), fontsize=10)
 
     # ---- 3. 热力图（统一色标）----
     ax2 = fig.add_subplot(gs[0, 2])
     base = sample.rgb.astype(np.float32) / 255.0
-    heat = pred.score_map
+    heat = np.nan_to_num(pred.score_map, nan=0.0)
     m = pred.prediction_valid_mask
     disp = base * 0.35
     norm = np.clip(heat / max(vmax, 1e-9), 0, 1)[..., None]
     disp = np.where(m[..., None], disp + norm * np.array([1.0, 0.25, 0.05]), disp)
-    ax2.imshow(np.clip(disp, 0, 1))
-    ax2.set_title("异常热力图", fontsize=10)
+    ax2.imshow(np.clip(np.nan_to_num(disp, nan=0.0), 0, 1))
+    ax2.set_title(f"异常热力图  0 — {vmax:.4f}", fontsize=10)
     ax2.axis("off")
-    sm = plt.cm.ScalarMappable(cmap=CMAP, norm=plt.Normalize(0, vmax))
-    fig.colorbar(sm, ax=ax2, fraction=0.042, pad=0.03)
+
 
     # ---- 4. 分数分布 ----
     ax3 = fig.add_subplot(gs[0, 3])
@@ -87,7 +86,7 @@ def make_figure(sample: Sample, pred: Prediction,
                     label=f"阈值 {threshold:.3f}")
         ax3.legend(fontsize=8)
     ax3.set_title(f"点级分数分布", fontsize=10)
-    ax3.set_xlabel("异常分数"); ax3.set_ylabel("点数")
+    ax3.set_xlabel("异常分数")
     ax3.tick_params(labelsize=8)
     ax3.grid(alpha=0.25)
 

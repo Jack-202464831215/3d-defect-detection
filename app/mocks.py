@@ -145,7 +145,8 @@ class MockDetector:
         self._thr: float = 1.0
         self._rng = np.random.default_rng(seed)
 
-    def fit(self, bundles: List[FeatureBundle]) -> None:
+    def fit(self, pairs) -> None:
+        bundles = [p[1] if isinstance(p, (tuple, list)) else p for p in pairs]
         feats = np.concatenate([b.features[b.feature_valid_mask] for b in bundles], 0)
         if len(feats) > self.max_bank:
             sel = self._rng.choice(len(feats), self.max_bank, replace=False)

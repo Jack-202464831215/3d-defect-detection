@@ -14,6 +14,9 @@ C → D/E Prediction       point_scores / score_map / image_score / prediction_v
 1. points[i] 与 pixel_index[i] 一一对应，下游不得删点或重排；
 2. 所有分数统一为“越大越异常”；
 3. C 负责把点级分数映射回原图，D 不得重新计算。
+
+关于 NaN：`point_scores` 与 `score_map` 允许用 NaN 表示「该点没有预测」，
+其余字段必须是有限值。
 """
 from __future__ import annotations
 
@@ -31,14 +34,14 @@ class ContractError(ValueError):
     """接口字段不符合契约时抛出，附带可读的定位信息。"""
 
 
-def _check_array(name: str, arr, ndim: int, dtype=None) -> np.ndarray:
+def _check_array(name: str, arr, ndim: int, dtype=None, allow_nan: bool = False) -> np.ndarray:
     if not isinstance(arr, np.ndarray):
         raise ContractError(f"{name} 必须是 numpy 数组，实际是 {type(arr).__name__}")
     if arr.ndim != ndim:
         raise ContractError(f"{name} 必须是 {ndim} 维，实际 {arr.ndim} 维，形状 {arr.shape}")
     if dtype is not None and arr.dtype != dtype:
         raise ContractError(f"{name} 的 dtype 必须是 {np.dtype(dtype)}，实际 {arr.dtype}")
-    if not np.all(np.isfinite(arr)):
+    if not allow_nan and not np.all(np.isfinite(arr)):
         raise ContractError(f"{name} 含有 NaN/Inf")
     return arr
 
@@ -141,8 +144,9 @@ class Prediction:
     status: str = "ok"
 
     def validate(self, sample: Optional[Sample] = None) -> "Prediction":
-        _check_array("point_scores", self.point_scores, 1)
-        _check_array("score_map", self.score_map, 2)
+        # 约定：无预测的位置用 NaN 表示（与 C 的实现一致），故允许 NaN
+        _check_array("point_scores", self.point_scores, 1, allow_nan=True)
+        _check_array("score_map", self.score_map, 2, allow_nan=True)
         _check_array("prediction_valid_mask", self.prediction_valid_mask, 2)
         if self.prediction_valid_mask.dtype != np.bool_:
             raise ContractError("prediction_valid_mask 必须是 bool 数组")
