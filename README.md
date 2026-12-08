@@ -5,8 +5,8 @@
 对一个指定类别的工业三维扫描，输出**物体级异常分数**与**点级异常热力图**，并在界面中展示。
 只使用无缺陷样本训练，属于**无监督异常检测**任务。
 
-> **当前阶段**：接口联调（对应分工文档的“节点 2”）。
-> 检测器已在 `cable_gland` 类上完成建库与正常验证集推理，**全类别正式指标待 E 产出**。
+> **当前阶段**：已完成**节点 3（技术方案与正式评测固定）**。
+> 在 `cable_gland` 全量数据集（223 训练 / 23 验证 / 108 测试）上完成前景净化、多尺度坐标条件 FPFH、局部尺度归一化（LOF-kNN）与无泄漏验证集阈值标定：点数泄漏已彻底消除（点数基线 AUROC `0.4735`），主方法 **I-AUROC `0.7526`、I-AP `0.9329`、前景 P-AUROC `0.8196`（全图 `0.9152`，逐帧中位数 `0.9045`）、AUPRO@0.30 `0.6235`**。
 
 ---
 
@@ -36,7 +36,7 @@ point_scores + score_map + image_score
 界面展示与结果导出          E  评测：指标、阈值、消融
 ```
 
-**核心约束**（详见 [docs/分工范围.md](docs/分工范围.md)）：
+**核心约束**（详见 [分工范围.md](分工范围.md)）：
 
 1. `points[i] ↔ pixel_index[i] ↔ features[i]` 一一对应，任何模块不得删点或重排；
 2. 所有分数**越大越异常**；
@@ -52,7 +52,10 @@ point_scores + score_map + image_score
 ├── features/             B 三维特征（法线、FPFH、缓存、半径预实验）
 ├── detector/             C 异常检测（特征库、最近邻评分、模型存取、独立测试）
 ├── app/                  D 系统集成（接口契约、串联、可视化、导出、集成检查）
-├── models/               已建好的特征库（xyz / fpfh）与验证记录
+├── evaluation/           E 正式评测模块（I-AUROC / P-AUROC / AUPRO、验证集阈值、全套消融）
+├── modules/              A/B/C 适配器（将三人实现包装为统一契约）
+├── scripts/              历史本机重建、初步诊断与去背景对照脚本
+├── models/               已建好的特征库（xyz_v2 / fpfh_v2 及 v1 对照）与阈值配置
 ├── docs/                 交接文档（A→B、C→D、agent 说明）
 ├── ab.py                 A/B 命令行入口
 ├── 分工范围.md            模块边界与团队约定
@@ -118,17 +121,25 @@ python ab.py pilot --root data/raw --category cable_gland --unit m --limit 3 \
 python -m unittest detector.test_model
 ```
 
-### 5.3 集成检查与界面演示（D）
+### 5.3 集成检查、界面演示与四种标准运行能力（D/E）
 
 ```bash
-# 接口契约检查（10 项，含 4 项负向测试）
+# 1. 接口契约检查（10 项，含 4 项负向测试）
 python -m app.cli check
 
-# 用已有模型跑真实扫描，生成 HTML 结果页
-python -m app.cli demo-real --category cable_gland --n-train 30 --out outputs/demo
+# 2. 建立正常特征库（真实 A/B/C 模块）
+python -m detector.build_bank --method xyz --version v2
+OMP_NUM_THREADS=4 python -m detector.build_bank --method fpfh --version v2
+
+# 3. 单样本真实扫描预测（可选 --show-gt 对照显示真实缺陷轮廓）
+python -m app.cli predict --path data/raw/cable_gland/test/bent/xyz/000.tiff --method fpfh --show-gt --out outputs/one_real
+
+# 4. 多样本演示与全测试集批量评测（导出内嵌图片的离线 HTML）
+python -m app.cli demo-mvtec --category cable_gland --method fpfh --out outputs/demo_fpfh_v2
+python -m evaluation.run_eval --category cable_gland --with-ablations
 ```
 
-产物：`outputs/demo/index.html`（图片内嵌，双击即开）、`results.csv`、`run_meta.json`。
+产物：`outputs/demo_fpfh_v2/index.html`（四联图 + GT 青色轮廓对照 + 验证集阈值判定，双击即开）、`results.csv`、`run_meta.json` 以及 `docs/results/formal_eval_v2.json`。
 
 ### 5.4 重建特征库（C）
 
@@ -169,41 +180,47 @@ OMP_NUM_THREADS=4 python -m detector.build_bank --method fpfh
 
 ---
 
-### 7.1 实测结果（`cable_gland`，108 帧测试集，2026-11-26）
+## 7. 正式评测与消融实验结果（`cable_gland`，2026-11-28）
 
-| 方法 | 图像级 AUROC | 点级 AUROC |
-|---|---:|---:|
-| FPFH（交付配置，max 汇总） | 0.4948 | 0.581 |
-| XYZ 坐标基线 | 0.4997 | — |
-| **点数基线（不看图像）** | **1.0000** | — |
-| FPFH + p99 汇总 | 0.9343 | — |
-| FPFH + mean 汇总 | 1.0000 | — |
+完整数据见 [docs/results/formal_eval_v2.json](docs/results/formal_eval_v2.json)。
 
-FPFH 与 XYZ 均为**随机水平**。后两行的“提升”是密度泄漏：
-`mean` 分数与点数的相关系数为 **−0.93**，p99 为 −0.77。
+### 7.1 主实验对比（108 帧测试集：21 正常 + 87 异常）
 
-### 7.2 已知限制（必须如实说明）
+| 方法 | 图像级 I-AUROC | 图像级 AP | 前景 P-AUROC | 全图 P-AUROC | AUPRO@0.30 | 点数基线 AUROC | 单帧端到端耗时 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 早期 v1 FPFH（保留背景 + 1.49mm + 1NN Max） | 0.4948 | — | 0.5810 | — | — | 1.0000（泄漏） | ~9.7 s |
+| **点数基线（v2 前景净化后）** | **0.4735** | — | — | — | — | 0.4735（无泄漏） | — |
+| **XYZ-v2 基线**（前景 + $SO(3)$ 主轴对齐 + Coreset-LOF-5NN） | 0.6798 | 0.9080 | 0.5254 | 0.8716 | 0.2148 | 0.4735 | 74 ms |
+| **FPFH-v2 主方法**（前景 + 3.2/9.5mm 多尺度坐标条件 + Coreset-LOF-5NN + 空洞回填 + Top64） | **0.7526** | **0.9329** | **0.8196** | **0.9152** | **0.6235** | 0.4735 | 1.19 s |
 
-1. **当前配置下不具备检测能力**：物体级 AUROC ≈ 0.49—0.50，点级仅 0.581。
-   汇报时不能说“已实现缺陷检测”，只能说“接口与流程已打通”。
-2. **点数泄漏**：正常帧 98,839 点 / 缺陷帧 87,880 点，仅用点数即可 AUROC 1.0。
-   E 的正式指标**必须并列“点数基线”**作为对照，否则无法证明增益来自几何。
-3. **背景平面占每帧点云 72%**（RANSAC 实测）。库与查询都被桌面主导，
-   这是点级 AUROC 偏低的主因。去背景对照实验（`scripts/whatif_foreground.py`）：
-   点级 AUROC 0.581 → **0.750**，点数泄漏消失；但物体级仍为随机水平（0.52—0.58）。
-4. **汇总方式需重选**：`max` 最差；`mean`/`p99` 受密度影响不可直接采用。
-   去背景后需重新比较 max / p99 / top-k。
-5. **FPFH 库与运行环境绑定**：`feature_id` 由配置与 open3d/numpy/scipy 版本哈希得到，
-   换机器后 `Detector.predict` 会以“配置不一致”拒绝。
-   必须在目标环境执行 `python scripts/rebuild_fpfh.py` 重建。
-6. 阈值尚未确定；D 的界面只显示连续分数，不做合格/不合格判定。
+- **逐帧定位中位数**：`FPFH-v2` 在异常测试帧上的逐帧前景 P-AUROC 均值 **`0.8290`**、中位数 **`0.9045`**。
+- **无泄漏验证集阈值表现**：仅在 23 帧 `validation/good` 上标定阈值（`image_threshold = 1.8213`），在测试集上取得 **`100.0%` 正常样本通过率（0 误报，Precision = 1.000）**，`F1 = 0.5254`。
 
-### 7.3 下一步
+### 7.2 逐缺陷类型表现（`FPFH-v2` vs `good`）
 
-1. A 在 `load_sample` 中剔除背景平面（这是前提，不是优化）；
-2. C 在去背景后的数据上重定半径与汇总方式，目标是物体级 AUROC > 0.8；
-3. E 用 `scripts/eval_fpfh.py` 的逻辑产出正式指标，并纳入点数基线对照；
-4. 所有实验固定随机种子与数据划分，记录 `model_id` / `feature_id`。
+| 缺陷类别 | 样本数 | 分数中位数 | I-AUROC (vs good) | 表现说明 |
+|---|---:|---:|---:|---|
+| `good`（正常） | 21 | 1.4357 | — | 与验证集 `mean=1.464` 高度一致 |
+| `bent`（弯曲形变） | 21 | 2.3360 | **0.9977** | 接近完美检出（大尺度 FPFH + 主轴坐标双重响应） |
+| `cut`（切口缺损） | 22 | 1.6806 | **0.7403** | 切口边缘曲率突变清晰检出 |
+| `hole`（孔洞缺失） | 22 | 1.5397 | **0.6948** | 局部尺度归一化消除螺纹掩盖，空洞回填显著提升像素定位 |
+| `thread`（螺纹损伤） | 22 | 1.4737 | **0.5887** | 最困难场景：1.5mm 细螺距受结构光掠射遮挡影响大（保留为典型困难案例） |
+
+### 7.3 核心消融实验（固定同一测试评测区域）
+
+| 消融配置 | I-AUROC | 前景 P-AUROC | AUPRO@0.30 | F1@ValThr | 验证结论 |
+|---|---:|---:|---:|---:|---|
+| `Ablation-FG-only`（v2 前景 + v1 1.49mm FPFH + 1NN Max） | 0.4171 | 0.7049 | 0.4106 | 0.1277 | 去背景消除点数泄漏并提升点级定位，但 `1NN+Max` 被边缘孤立点破坏 |
+| `Ablation-Detector-1NN-Max`（v2 特征 + 1NN Max 无平滑/无 LOF） | 0.4975 | 0.7542 | 0.5104 | 0.0870 | 证明单点最大值汇总无法抵抗正常高曲率结构的随机波动 |
+| `Ablation-Detector-5NN-NoLOF-Top64`（去掉局部尺度归一化） | 0.6535 | 0.8121 | 0.5976 | 0.1684 | 正常螺纹的高基线散度掩盖了光滑面孔洞缺陷；加入 LOF 后 I-AUROC **+9.9%**、F1 **×3.1** |
+| `Ablation-SingleScale-5.5mm`（单尺度 D=33） | 0.7192 | 0.7185 | 0.4819 | 0.3269 | 中等单尺度显著优于 1.49mm 微尺度，但兼顾细切口与大弯曲不如多尺度 |
+| `Ablation-PureMultiScale-NoPos`（纯多尺度 3.2+9.5mm D=66） | 0.7181 | 0.7965 | 0.6019 | 0.3585 | 多尺度把前景 P-AUROC 推高至 ~0.80，AUPRO 突破 0.60 |
+| **`FPFH-v2` 完整方法（多尺度 + 主轴空间条件 + LOF-5NN + Top64）** | **0.7526** | **0.8196** | **0.6235** | **0.5254** | 跨部位误匹配被空间条件抑制，全指标最优 |
+
+### 7.4 已知局限与展示说明
+
+1. **细微螺纹缺陷（`thread`）仍是纯无监督手工几何特征的难点**（I-AUROC `0.5887`），原因在于约 1.5 mm 螺距接近结构光传感器采样极限且存在螺纹侧面自遮挡；答辩汇报可将其作为客观局限与困难案例重点分析。
+2. **环境一致性**：`FPFH` 的 `feature_id` 绑定 `open3d / numpy / scipy` 版本；跨机器若版本不同，执行 `python -m detector.build_bank --method fpfh --version v2`（约 1 分钟）即可重建。
 
 ## 8. 团队分工
 

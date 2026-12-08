@@ -1,0 +1,152 @@
+{
+  "spacing_m": 0.00023649769806189337,
+  "foreground": true,
+  "preprocess_id": "mvtec-v2-fg-m-to-m-p2.5-e1-j0",
+  "training_sample_ids": [
+    "8d7586c82dd048b66a1a3011",
+    "806e52e5403c9db62cc0c0ca",
+    "dffb63f6667e5bd97d71c28c"
+  ],
+  "open3d_version": "0.19.0",
+  "trials": [
+    {
+      "config": {
+        "method": "fpfh",
+        "normal_radius_m": 0.0022,
+        "fpfh_radius_m": 0.0055,
+        "normal_max_nn": 30,
+        "fpfh_max_nn": 100,
+        "min_neighbors": 5,
+        "viewpoint_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "center_xyz": false,
+        "canonical_xyz": false,
+        "voxel_size_m": 0.0008,
+        "smooth_px": 0,
+        "l2_normalize": true,
+        "extra_fpfh_radius_m": null,
+        "pos_weight": 0.0
+      },
+      "feature_id": "fpfh-v2-fb656994eb8730654437",
+      "dimension": 33,
+      "median_seconds": 0.09300429999711923,
+      "mean_coverage": 0.9999564316080295,
+      "frames": [
+        {
+          "sample_id": "e630a5564b101eb1242c646c",
+          "points": 24698,
+          "valid_fraction": 0.9999595108915702,
+          "seconds": 0.10831929999403656
+        },
+        {
+          "sample_id": "aa7068ac71cacb9092aa9450",
+          "points": 22728,
+          "valid_fraction": 1.0,
+          "seconds": 0.08911210000223946
+        },
+        {
+          "sample_id": "314374e2ce31aaac69725f03",
+          "points": 22169,
+          "valid_fraction": 0.9999097839325184,
+          "seconds": 0.09300429999711923
+        }
+      ]
+    },
+    {
+      "config": {
+        "method": "fpfh",
+        "normal_radius_m": 0.0016,
+        "fpfh_radius_m": 0.0032,
+        "normal_max_nn": 30,
+        "fpfh_max_nn": 100,
+        "min_neighbors": 5,
+        "viewpoint_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "center_xyz": false,
+        "canonical_xyz": false,
+        "voxel_size_m": 0.0006,
+        "smooth_px": 0,
+        "l2_normalize": true,
+        "extra_fpfh_radius_m": 0.0095,
+        "pos_weight": 6.0
+      },
+      "feature_id": "fpfh-v2-40149f74b958f07bfcb2",
+      "dimension": 69,
+      "median_seconds": 0.1722442999962368,
+      "mean_coverage": 0.9998966573769404,
+      "frames": [
+        {
+          "sample_id": "e630a5564b101eb1242c646c",
+          "points": 24698,
+          "valid_fraction": 0.9999595108915702,
+          "seconds": 0.20342510000045877
+        },
+        {
+          "sample_id": "aa7068ac71cacb9092aa9450",
+          "points": 22728,
+          "valid_fraction": 0.9999560014079549,
+          "seconds": 0.17198170000483515
+        },
+        {
+          "sample_id": "314374e2ce31aaac69725f03",
+          "points": 22169,
+          "valid_fraction": 0.999774459831296,
+          "seconds": 0.1722442999962368
+        }
+      ]
+    },
+    {
+      "config": {
+        "method": "fpfh",
+        "normal_radius_m": 0.0016,
+        "fpfh_radius_m": 0.0032,
+        "normal_max_nn": 30,
+        "fpfh_max_nn": 100,
+        "min_neighbors": 5,
+        "viewpoint_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "center_xyz": false,
+        "canonical_xyz": false,
+        "voxel_size_m": 0.0006,
+        "smooth_px": 0,
+        "l2_normalize": true,
+        "extra_fpfh_radius_m": 0.0095,
+        "pos_weight": 0.0
+      },
+      "feature_id": "fpfh-v2-35a81fa6e7791388b333",
+      "dimension": 66,
+      "median_seconds": 0.1673988000038662,
+      "mean_coverage": 0.9998966573769404,
+      "frames": [
+        {
+          "sample_id": "e630a5564b101eb1242c646c",
+          "points": 24698,
+          "valid_fraction": 0.9999595108915702,
+          "seconds": 0.19665420000092126
+        },
+        {
+          "sample_id": "aa7068ac71cacb9092aa9450",
+          "points": 22728,
+          "valid_fraction": 0.9999560014079549,
+          "seconds": 0.16576549999444978
+        },
+        {
+          "sample_id": "314374e2ce31aaac69725f03",
+          "points": 22169,
+          "valid_fraction": 0.999774459831296,
+          "seconds": 0.1673988000038662
+        }
+      ]
+    }
+  ],
+  "note": "Coverage and runtime only; no anomaly scores or test labels used."
+}

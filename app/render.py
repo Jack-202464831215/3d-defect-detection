@@ -35,6 +35,7 @@ def _subsample(n: int, limit: int = MAX_DISPLAY_POINTS,
 
 def make_figure(sample: Sample, pred: Prediction,
                 vmax: float, threshold: Optional[float] = None,
+                gt_mask: Optional[np.ndarray] = None,
                 title_suffix: str = "", is_mock: bool = False,
                 size: Tuple[float, float] = (13.0, 4.2)):
     """返回 matplotlib Figure（不落盘，便于嵌入 HTML 或直接显示）。"""
@@ -53,16 +54,22 @@ def make_figure(sample: Sample, pred: Prediction,
     idx = _subsample(len(pts))
     if idx is not None:
         pts, sc = pts[idx], sc[idx]
-    order = np.argsort(sc)                      # 高的画在上层
-    p = ax1.scatter(pts[order, 0], pts[order, 1], pts[order, 2],
-                    c=sc[order], cmap=CMAP, vmin=0, vmax=vmax, s=1.6, linewidths=0)
+    finite = np.isfinite(sc)
+    if (~finite).any():
+        pts_inv = pts[~finite]
+        ax1.scatter(pts_inv[:, 0], pts_inv[:, 1], pts_inv[:, 2],
+                    c="#cccccc", s=0.8, alpha=0.35, linewidths=0)
+    if finite.any():
+        pts_f, sc_f = pts[finite], sc[finite]
+        order = np.argsort(sc_f)                # 高的画在上层，且排除 NaN
+        ax1.scatter(pts_f[order, 0], pts_f[order, 1], pts_f[order, 2],
+                    c=sc_f[order], cmap=CMAP, vmin=0, vmax=vmax, s=1.6, linewidths=0)
     ax1.view_init(elev=40, azim=-60)
     span = np.ptp(pts, axis=0)
     span = np.maximum(span, span.max() * 0.12)
     ax1.set_box_aspect(tuple(span / span.max()))
     ax1.set_xticks([]); ax1.set_yticks([]); ax1.set_zticks([])
-    ax1.set_title(f"点云 {len(sample.points):,} 点" +
-                  (f"（显示 {len(pts):,}）" if idx is not None else ""), fontsize=10)
+    ax1.set_title("三维点云着色", fontsize=10)
 
     # ---- 3. 热力图（统一色标）----
     ax2 = fig.add_subplot(gs[0, 2])
@@ -73,14 +80,22 @@ def make_figure(sample: Sample, pred: Prediction,
     norm = np.clip(heat / max(vmax, 1e-9), 0, 1)[..., None]
     disp = np.where(m[..., None], disp + norm * np.array([1.0, 0.25, 0.05]), disp)
     ax2.imshow(np.clip(np.nan_to_num(disp, nan=0.0), 0, 1))
-    ax2.set_title(f"异常热力图  0 — {vmax:.4f}", fontsize=10)
+    if gt_mask is not None and np.any(gt_mask):
+        ax2.contour(np.asarray(gt_mask, dtype=float), levels=[0.5], colors=["#00e5ff"], linewidths=1.2)
+        ax2.set_title("异常热力图与真值边界", fontsize=10)
+    else:
+        ax2.set_title("异常热力图", fontsize=10)
     ax2.axis("off")
 
 
     # ---- 4. 分数分布 ----
     ax3 = fig.add_subplot(gs[0, 3])
     vals = pred.point_scores[np.isfinite(pred.point_scores)]
-    ax3.hist(vals, bins=60, color="#2b7bba", alpha=0.85)
+    if vals.size > 0:
+        ax3.hist(vals, bins=60, color="#2b7bba", alpha=0.85)
+    else:
+        ax3.text(0.5, 0.5, "无有效预测分数", ha="center", va="center",
+                 transform=ax3.transAxes, color="#888888", fontsize=9)
     if threshold is not None:
         ax3.axvline(threshold, color="#d1495b", ls="--", lw=1.2,
                     label=f"阈值 {threshold:.3f}")
@@ -90,8 +105,9 @@ def make_figure(sample: Sample, pred: Prediction,
     ax3.tick_params(labelsize=8)
     ax3.grid(alpha=0.25)
 
+    score_txt = f"{pred.image_score:.4f}" if np.isfinite(pred.image_score) else "NaN"
     head = (f"{sample.sample_id}  |  类别 {sample.category}  |  "
-            f"物体分数 {pred.image_score:.4f}  |  状态 {pred.status}"
+            f"物体分数 {score_txt}  |  状态 {pred.status}"
             + (f"  |  {title_suffix}" if title_suffix else ""))
     if is_mock:
         head += "   【模拟数据 · 非真实算法输出】"
@@ -101,13 +117,13 @@ def make_figure(sample: Sample, pred: Prediction,
 
 def figure_to_bytes(fig, fmt: str = "png", dpi: int = 110) -> bytes:
     buf = io.BytesIO()
-    fig.savefig(buf, format=fmt, dpi=dpi, bbox_inches="tight", facecolor="white")
+    fig.savefig(buf, format=fmt, dpi=dpi, bbox_inches="tight", facecolor="#F7F5F0")
     plt.close(fig)
     return buf.getvalue()
 
 
 def save_figure(fig, path: str, dpi: int = 110) -> str:
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    fig.savefig(path, dpi=dpi, bbox_inches="tight", facecolor="white")
+    fig.savefig(path, dpi=dpi, bbox_inches="tight", facecolor="#F7F5F0")
     plt.close(fig)
     return path

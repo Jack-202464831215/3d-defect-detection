@@ -4,6 +4,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
+from scipy import ndimage
 from tifffile import imread
 
 SPLITS = ("train", "validation", "test")
@@ -82,7 +83,98 @@ def _by_stem(directory: Path, extensions: set[str], issues: list[str]) -> dict[s
     return paths
 
 
-def load_sample(scan: ScanRef, source_unit: str) -> Sample:
+def extract_foreground_mask(
+    xyz_m: np.ndarray,
+    valid: np.ndarray,
+    plane_thresh_m: float = 0.0025,
+    border_erode_px: int = 1,
+    jump_thresh_m: float = 0.0,
+    seed: int = 0,
+) -> np.ndarray:
+    """Remove tabletop plane, border clutter, and silhouette flying pixels without using GT."""
+    pts = xyz_m[valid]
+    if len(pts) < 200:
+        return valid
+
+    rng = np.random.default_rng(seed)
+    sub = pts[rng.choice(len(pts), min(len(pts), 6000), replace=False)]
+    best_nrm, best_d, best_cnt = None, 0.0, -1
+    for _ in range(300):
+        idx = rng.choice(len(sub), 3, replace=False)
+        a, b, c = sub[idx]
+        nrm = np.cross(b - a, c - a)
+        ln = float(np.linalg.norm(nrm))
+        if ln < 1e-9:
+            continue
+        nrm = nrm / ln
+        d = -float(nrm @ a)
+        cnt = int((np.abs(sub @ nrm + d) < plane_thresh_m).sum())
+        if cnt > best_cnt:
+            best_cnt, best_nrm, best_d = cnt, nrm, d
+
+    if best_nrm is None or best_cnt < len(sub) * 0.15:
+        return valid
+
+    # Least-squares SVD refinement on RANSAC plane inliers to remove tilt residual.
+    inliers = np.abs(pts @ best_nrm + best_d) < plane_thresh_m
+    if int(inliers.sum()) < 30:
+        return valid
+    pts_in = pts[inliers]
+    center = pts_in.mean(axis=0)
+    _, _, vh = np.linalg.svd(pts_in - center, full_matrices=False)
+    nrm = vh[2]
+    if float(np.dot(nrm, -center)) < 0.0:
+        nrm = -nrm
+    above = ((pts - center) @ nrm) >= plane_thresh_m
+
+    fg = np.zeros(valid.shape, dtype=bool)
+    fg.flat[np.flatnonzero(valid)[above]] = True
+    labeled, n_cc = ndimage.label(fg, structure=np.ones((3, 3), dtype=int))
+    if n_cc == 0:
+        return valid
+    sizes = np.bincount(labeled.ravel())
+    sizes[0] = 0
+    max_sz = int(sizes.max())
+    if max_sz < 64:
+        return valid
+
+    # Keep genuine foreground components while dropping tiny speckles and frame-border strips.
+    cand_labels = np.flatnonzero(sizes >= max(64, int(0.01 * max_sz)))
+    border_mask = np.zeros(valid.shape, dtype=bool)
+    border_mask[:2, :] = border_mask[-2:, :] = border_mask[:, :2] = border_mask[:, -2:] = True
+    border_labels = set(np.unique(labeled[border_mask]).tolist()) - {0}
+    keep_labels = [
+        lb for lb in cand_labels
+        if lb == int(np.argmax(sizes)) or sizes[lb] >= 0.25 * max_sz or lb not in border_labels
+    ]
+    fg = np.isin(labeled, keep_labels)
+
+    # Erode only the outer filled silhouette so internal holes/cuts/threads are preserved.
+    if border_erode_px > 0:
+        filled = ndimage.binary_fill_holes(fg)
+        fg = fg & ndimage.binary_erosion(filled, iterations=border_erode_px)
+
+    # Filter sensor flying pixels at steep 2D depth discontinuities.
+    if jump_thresh_m > 0:
+        nbr_ok = np.zeros(valid.shape, dtype=int)
+        for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            shifted_xyz = np.roll(xyz_m, (dr, dc), axis=(0, 1))
+            shifted_fg = np.roll(fg, (dr, dc), axis=(0, 1))
+            dist = np.linalg.norm(xyz_m - shifted_xyz, axis=2)
+            nbr_ok += (fg & shifted_fg & (dist < jump_thresh_m)).astype(int)
+        fg = fg & (nbr_ok >= 2)
+
+    return fg if int(fg.sum()) >= 64 else valid
+
+
+def load_sample(
+    scan: ScanRef,
+    source_unit: str,
+    foreground: bool = True,
+    plane_thresh_m: float = 0.0025,
+    border_erode_px: int = 1,
+    jump_thresh_m: float = 0.0,
+) -> Sample:
     """Flatten in row-major order; preserve each point's original pixel index."""
     if source_unit not in UNIT_TO_METERS:
         raise ValueError("Confirm the source XYZ unit and specify 'm' or 'mm'")
@@ -93,10 +185,28 @@ def load_sample(scan: ScanRef, source_unit: str) -> Sample:
         raise ValueError(f"Expected aligned floating-point H×W×3 XYZ and RGB: "
                          f"{scan.xyz_path} has {xyz.shape}/{xyz.dtype}, RGB has {rgb.shape}")
 
-    valid = np.isfinite(xyz).all(axis=2) & np.any(xyz != 0, axis=2)
+    raw_valid = np.isfinite(xyz).all(axis=2) & np.any(xyz != 0, axis=2)
+    scale = UNIT_TO_METERS[source_unit]
+    xyz_m = np.where(raw_valid[:, :, None], xyz * scale, 0.0).astype(np.float32)
+
+    if foreground:
+        valid = extract_foreground_mask(
+            xyz_m, raw_valid,
+            plane_thresh_m=plane_thresh_m,
+            border_erode_px=border_erode_px,
+            jump_thresh_m=jump_thresh_m,
+        )
+        preprocess_id = (
+            f"mvtec-v2-fg-{source_unit}-to-m-"
+            f"p{plane_thresh_m*1000:g}-e{border_erode_px}-j{jump_thresh_m*1000:g}"
+        )
+    else:
+        valid = raw_valid
+        preprocess_id = f"mvtec-v1-{source_unit}-to-m"
+
     pixel_index = np.flatnonzero(valid)
-    points = (xyz[valid] * UNIT_TO_METERS[source_unit]).astype(np.float32)
+    points = xyz_m[valid].astype(np.float32)
     if not len(points) or not np.isfinite(points).all():
         raise ValueError(f"No usable point cloud after scaling: {scan.xyz_path}")
     return Sample(scan.sample_id, scan.category, rgb, points, pixel_index, valid.shape, valid,
-                  f"mvtec-v1-{source_unit}-to-m")
+                  preprocess_id)

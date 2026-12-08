@@ -12,7 +12,7 @@ A/B 已在完整的 MVTec 3D-AD `cable_gland` 跑通。原始数据在 `data/raw
 | `outputs/ab/reports/cable_gland_pilot.json` | FPFH 半径、有效特征比例、耗时；不含检测结果 |
 | `outputs/ab/examples/` | 正常和切割缺陷 **测试**帧的 XYZ/FPFH NPZ，仅用于联调，不用于建库或选参数 |
 
-若异机交接，使用各自已有的 Python 环境，依赖见 [requirements-ab.txt](requirements-ab.txt)。本机已在 `C:\Users\Dinking\miniconda3\envs\learning3d\python.exe` 验证，推荐设置 `OMP_NUM_THREADS=4`。数据从 [MVTec 官方页](https://www.mvtec.com/research-teaching/datasets/mvtec-3d-ad) 获取，保留类别目录结构和许可证；数据、缓存和历史材料不随代码提交。若只收到代码，先按 [README-A-B.md](README-A-B.md) 的命令生成清单和半径报告，再运行下面的接入示例。
+若异机交接，使用各自已有的 Python 环境，依赖见 [requirements-ab.txt](../requirements-ab.txt)。本机已在 `C:\Users\Dinking\miniconda3\envs\learning3d\python.exe` 验证，推荐设置 `OMP_NUM_THREADS=4`。数据从 [MVTec 官方页](https://www.mvtec.com/research-teaching/datasets/mvtec-3d-ad) 获取，保留类别目录结构和许可证；数据、缓存和历史材料不随代码提交。若只收到代码，先按 [README-A-B.md](README-A-B.md) 的命令生成清单和半径报告，再运行下面的接入示例。
 
 ## C 怎么接入
 
@@ -49,4 +49,4 @@ bank_candidates = result.features[result.feature_valid_mask]  # 只在建库时�
 
 1. 在 `detector/` 写正常特征库、可复现的库压缩、最近邻点分数与模型保存/加载。先用小输入验证距离、排序和回填；再用训练正常扫描建库。建议按帧流式取特征并限制库大小，避免把约两千万个训练点一次性放入内存。
 2. 接统一预测输出：`point_scores`（长度 `N`）、`score_map`（原始 `H×W`）、`image_score`、`prediction_valid_mask`、`model_id`、`sample_id`、`timing`、`status`。分数越大越异常。先和 D 确认字段及掩码形状，再统一入口；不要改变 A/B 点序或重写 A/B。
-3. 用示例包先确认两种特征都能走同一评分接口、分数图不移位、保存重载输出一致，再与 E 固定正式参数和评价规则。联调结束后通知 D/E；保留一例成功、一例失败或困难场景。项目完整分工见 [分工范围.md](分工范围.md)，A/B 的复现命令见 [README-A-B.md](README-A-B.md)。
+3. 用示例包先确认两种特征都能走同一评分接口、分数图不移位、保存重载输出一致，再与 E 固定正式参数和评价规则。联调结束后通知 D/E；保留一例成功、一例失败或困难场景。项目完整分工见 [分工范围.md](../分工范围.md)，A/B 的复现命令见 [README-A-B.md](README-A-B.md)。

@@ -47,7 +47,31 @@ class DetectorTest(unittest.TestCase):
             self.assertFalse(empty["prediction_valid_mask"].any())
 
     def test_compression(self):
-        frames = [fixture([k, k+1, k+2], [True, True, True]) for k in range(5)]
+        frames = [fixture([k, k + 1, k + 2], [True, True, True]) for k in range(5)]
         first = Detector.fit(frames, capacity=4)
         self.assertEqual(len(first.bank), 4)
         np.testing.assert_equal(first.bank, Detector.fit(frames, capacity=4).bank)
+
+    def test_coreset_knn_smoothing_and_topk(self):
+        for dim in (3, 33, 66):
+            frames = [fixture(np.full((3, dim), float(k)), [True, True, True]) for k in range(6)]
+            model = Detector.fit(
+                frames, capacity=4, seed=7,
+                sampling="greedy-coreset-v1",
+                k_neighbors=2, score_smooth_px=3, aggregation="top2-mean",
+            )
+            self.assertEqual(model.bank.shape, (4, dim))
+            sample, features = frames[-1]
+            with TemporaryDirectory() as d:
+                path = Path(d) / "v2.npz"
+                model.save(path)
+                restored = Detector.load(path)
+                self.assertEqual(model.model_id, restored.model_id)
+                pred = restored.predict(sample, features)
+            self.assertEqual(pred["status"], "ok")
+            self.assertTrue(np.isfinite(pred["image_score"]))
+            np.testing.assert_equal(pred["score_map"].ravel()[sample.pixel_index], pred["point_scores"])
+
+
+if __name__ == "__main__":
+    unittest.main()

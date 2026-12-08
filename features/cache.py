@@ -22,7 +22,7 @@ def cached_features(sample: Sample, config: FeatureConfig,
     try:
         with np.load(cache_path, allow_pickle=False) as saved:
             data, mask = saved["features"], saved["feature_valid_mask"]
-            dim = 3 if config.method == "xyz" else 33
+            dim = config.dimension
             if (data.shape == (len(sample.points), dim) and data.dtype == np.float32 and
                 mask.shape == (len(sample.points),) and mask.dtype == bool and
                 np.isfinite(data).all()):
