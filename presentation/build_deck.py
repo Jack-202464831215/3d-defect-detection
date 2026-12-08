@@ -1,7 +1,8 @@
-"""Build a 12-slide publication-grade HTML presentation for the RGBD-2B multimodal 3D defect detection system.
+"""Build a 13-slide publication-grade HTML presentation for the RGBD-2B multimodal 3D defect detection system.
 
 Embeds:
 - Slide 3: pure-vector SVG dual-branch architecture diagram from `presentation/arch_diagram.py`
+- Slide 13: interactive live-demo & 5-stage 3D point-cloud reconstruction / anomaly-heatmap stage
 - Real intermediate visualizations, 3D vs 2D modality complementarity plates, 108-frame ROC & score plots,
   and 5-class specimen matrix computed directly from the locked models.
 
@@ -24,6 +25,7 @@ from PIL import Image
 from scipy import ndimage
 from sklearn.decomposition import PCA
 from sklearn.metrics import roc_auc_score, roc_curve
+from tifffile import imread
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -31,6 +33,11 @@ if str(ROOT) not in sys.path:
 
 from app import render as app_render                                            # noqa: E402
 from app.contracts import Prediction as ContractPred                            # noqa: E402
+from app.live_server import (                                                  # noqa: E402
+    _crop_bbox as live_crop_bbox,
+    pack_demo_payload,
+    render_heatmap_overlay,
+)
 from app.pipeline import as_sample                                              # noqa: E402
 from detector.model import Detector                                             # noqa: E402
 from detector.multimodal import MultimodalDetector                              # noqa: E402
@@ -598,6 +605,57 @@ def main() -> int:
         for c in matrix_cols
     )
 
+    # 8. Slide 13: Pack 4 real test-set interactive reconstruction payloads (with raw tabletop background!)
+    print("Packing 4 real test-set payloads for Slide 13 live reconstruction stage...", flush=True)
+    live_preset_specs = [
+        ("thread", "000", "thread/000 · 螺纹损伤", "2D 外观主导命中 · 融合检出"),
+        ("bent",   "013", "bent/013 · 整体弯曲",   "3D 几何主导命中 · 融合检出"),
+        ("hole",   "000", "hole/000 · 表面孔洞",   "3D+2D 双分支协同定位"),
+        ("good",   "000", "good/000 · 合格样本",   "双分支平稳低温 · 零误报通过"),
+    ]
+    live_presets = []
+    for group, stem, label_zh, sub_zh in live_preset_specs:
+        ref = next(r for r in scans if r.split == "test" and r.group == group and r.xyz_path.stem == stem)
+        xyz_raw = np.asarray(imread(ref.xyz_path), dtype=np.float32)
+        rgb_raw = np.asarray(Image.open(ref.rgb_path).convert("RGB"), dtype=np.uint8)
+        raw_valid = np.isfinite(xyz_raw).all(axis=2) & ~np.all(xyz_raw == 0.0, axis=2)
+
+        s = load_sample(ref, "m", foreground=True)
+        _, p3, p2, p_r, _ = _predict_rgbd(s)
+        gt_r = load_test_ground_truth(ref, s.image_shape) if group != "good" else None
+
+        fg_mask = s.input_valid_mask
+        bg_mask = raw_valid & ~fg_mask
+        crp = live_crop_bbox(_keep_largest_cc_mask(fg_mask), pad=18)
+        y0, y1, x0, x1 = crp
+        rgb_clean = np.broadcast_to(PAPER_RGB.astype(np.uint8), rgb_raw.shape).copy()
+        rgb_clean[fg_mask] = rgb_raw[fg_mask]
+        heat_img = render_heatmap_overlay(rgb_raw, fg_mask, p_r["score_map"], vmin=-0.30, vmax=5.50, gt_mask=gt_r, crop=crp)
+
+        live_presets.append(pack_demo_payload(
+            name=label_zh,
+            subtitle=sub_zh,
+            mode="RGBD-2B",
+            fg_xyz=s.points,
+            fg_rgb=rgb_raw.reshape(-1, 3)[s.pixel_index],
+            fg_scores=p_r["point_scores"],
+            bg_xyz=xyz_raw[bg_mask],
+            bg_rgb=rgb_raw[bg_mask],
+            rgb_preview=rgb_clean[y0:y1, x0:x1],
+            heat_preview=heat_img,
+            score_fused=float(p_r["image_score"]),
+            score_3d=float(p3["image_score"]),
+            score_2d=float(p2["image_score"]),
+            threshold=float(rgbd_thr),
+            vmin=-0.30,
+            vmax=5.50,
+            n_raw=int(raw_valid.sum()),
+            n_fg=int(len(s.points)),
+            timing_ms=926.6,
+            max_fg_pts=6200,
+            max_bg_pts=2000,
+        ))
+
     html = f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -882,42 +940,320 @@ def main() -> int:
   }}
   .m-cap {{ font-size: 11.8px; color: var(--muted); line-height: 1.42; margin-top: 4px; }}
 
-  /* Slide 12 Cards & Clean Placeholder */
+  /* Slide 12 Cards */
   .end-card {{
     background: rgba(239, 236, 228, 0.55);
     border-top: 3px solid var(--indigo);
     border-radius: 0 0 6px 6px;
-    padding: 18px 20px;
+    padding: 22px 24px;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 14px;
   }}
   .end-card.teal {{ border-top-color: var(--teal); }}
-  .end-card h3 {{ font-size: 17px; color: var(--ink); font-family: 'Noto Serif SC', serif; }}
-  .placeholder-card {{
-    border: 2px dashed #B5AFA2;
-    border-radius: 8px;
-    background: rgba(247, 245, 240, 0.65);
-    padding: 24px 20px;
+  .end-card h3 {{ font-size: 18px; color: var(--ink); font-family: 'Noto Serif SC', serif; }}
+  .next-demo-banner {{
+    margin-top: 18px;
+    padding: 13px 18px;
+    border: 1px solid rgba(42, 157, 143, 0.35);
+    background: rgba(42, 157, 143, 0.07);
+    border-radius: 7px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 16px;
+    font-size: 13.6px;
+    color: var(--body);
+  }}
+  .next-demo-banner button {{
+    background: var(--indigo);
+    color: #fff;
+    border: none;
+    border-radius: 5px;
+    padding: 7px 15px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }}
+  .next-demo-banner button:hover {{ background: #264875; }}
+
+  /* Slide 13 Live Interactive Demo Stage */
+  .live-header {{
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    gap: 16px;
+    margin-bottom: 10px;
+    flex-wrap: wrap;
+  }}
+  .live-actions {{
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }}
+  .srv-pill {{
+    font-size: 12px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--rule);
+    background: var(--card);
+    color: var(--muted);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }}
+  .srv-dot {{
+    width: 7px; height: 7px; border-radius: 50%; background: #A39D91; display: inline-block;
+  }}
+  .srv-pill.online {{ border-color: rgba(42, 157, 143, 0.45); background: rgba(42, 157, 143, 0.10); color: #1B6E64; }}
+  .srv-pill.online .srv-dot {{ background: var(--teal); }}
+  .btn-upload {{
+    background: var(--indigo);
+    color: #fff;
+    border: none;
+    border-radius: 6px;
+    padding: 7px 14px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }}
+  .btn-upload:hover {{ background: #264875; }}
+  .btn-soft {{
+    background: var(--card);
+    color: var(--ink);
+    border: 1px solid var(--rule);
+    border-radius: 5px;
+    padding: 5px 11px;
+    font-size: 12.2px;
+    font-weight: 500;
+    cursor: pointer;
+  }}
+  .btn-soft:hover {{ border-color: var(--indigo); color: var(--indigo); }}
+  .btn-soft.active {{ background: var(--indigo); color: #fff; border-color: var(--indigo); }}
+
+  .live-grid {{
+    display: grid;
+    grid-template-columns: 1.52fr 0.88fr;
+    gap: 20px;
+    align-items: stretch;
+  }}
+  .stage-card {{
+    position: relative;
+    background: #F1EEE7;
+    border: 1.5px solid var(--rule);
+    border-radius: 9px;
+    overflow: hidden;
     display: flex;
     flex-direction: column;
-    justify-content: center;
+  }}
+  .stage-card.dragover {{
+    border-color: var(--teal);
+    box-shadow: 0 0 0 3px rgba(42, 157, 143, 0.2);
+  }}
+  .stage-canvas-wrap {{
+    position: relative;
+    width: 100%;
+    height: 418px;
+  }}
+  canvas#liveStage {{
+    width: 100%;
+    height: 100%;
+    display: block;
+    cursor: grab;
+  }}
+  canvas#liveStage:active {{ cursor: grabbing; }}
+  .stage-badge {{
+    position: absolute;
+    left: 12px;
+    top: 10px;
+    background: rgba(247, 245, 240, 0.92);
+    border: 1px solid var(--rule);
+    border-radius: 6px;
+    padding: 5px 11px;
+    font-size: 12.4px;
+    font-weight: 600;
+    color: var(--indigo);
+    pointer-events: none;
+  }}
+  .stage-hint {{
+    position: absolute;
+    left: 12px;
+    bottom: 8px;
+    font-size: 11.4px;
+    color: var(--muted);
+    background: rgba(247, 245, 240, 0.84);
+    padding: 2px 8px;
+    border-radius: 4px;
+    pointer-events: none;
+  }}
+  .stage-busy {{
+    position: absolute;
+    inset: 0;
+    background: rgba(247, 245, 240, 0.88);
+    display: none;
     align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--indigo);
+    z-index: 5;
+  }}
+  .stage-busy.show {{ display: flex; }}
+
+  .stage-controls {{
+    background: var(--paper);
+    border-top: 1px solid var(--rule);
+    padding: 9px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }}
+  .stage-steps {{
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 6px;
+  }}
+  .step-pill {{
+    border: 1px solid var(--rule);
+    background: #fff;
+    border-radius: 5px;
+    padding: 5px 4px;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--muted);
+    cursor: pointer;
     text-align: center;
+    transition: all 0.2s;
+  }}
+  .step-pill.done {{ border-color: rgba(42, 157, 143, 0.45); color: #1B6E64; background: rgba(42, 157, 143, 0.07); }}
+  .step-pill.now {{ border-color: var(--indigo); background: var(--indigo); color: #fff; font-weight: 600; }}
+  .stage-bar-row {{
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }}
+  .preset-row {{ display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }}
+
+  .live-panel {{
+    background: rgba(239, 236, 228, 0.62);
+    border: 1px solid var(--rule);
+    border-radius: 9px;
+    padding: 13px 15px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
     gap: 10px;
+  }}
+  .panel-top {{
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 8px;
+    border-bottom: 1px solid var(--rule);
+    padding-bottom: 9px;
+  }}
+  .panel-title {{ font-size: 15.5px; font-weight: 600; color: var(--ink); font-family: 'Noto Serif SC', serif; }}
+  .panel-sub {{ font-size: 11.8px; color: var(--muted); margin-top: 2px; }}
+  .verdict-pill {{
+    font-size: 12.5px;
+    font-weight: 700;
+    padding: 4px 10px;
+    border-radius: 5px;
+    white-space: nowrap;
+    transition: all 0.3s;
+  }}
+  .verdict-wait {{ background: rgba(112, 107, 98, 0.14); color: var(--muted); }}
+  .verdict-ng {{ background: rgba(209, 73, 59, 0.16); color: #B33225; border: 1px solid rgba(209, 73, 59, 0.4); }}
+  .verdict-ok {{ background: rgba(42, 157, 143, 0.16); color: #1B6E64; border: 1px solid rgba(42, 157, 143, 0.4); }}
+
+  .gauge-box {{ display: flex; flex-direction: column; gap: 5px; }}
+  .gauge-head {{ display: flex; justify-content: space-between; font-size: 12.2px; color: var(--body); }}
+  .gauge-head strong {{ font-family: 'Newsreader', Georgia, serif; font-size: 16px; color: var(--ink); }}
+  .gauge-track {{
+    position: relative;
+    height: 10px;
+    background: #E2DDD2;
+    border-radius: 5px;
+    overflow: visible;
+  }}
+  .gauge-fill {{
+    height: 100%;
+    border-radius: 5px;
+    background: var(--teal);
+    width: 0%;
+    transition: width 0.35s var(--ease), background 0.3s;
+  }}
+  .gauge-thr {{
+    position: absolute;
+    top: -3px;
+    bottom: -3px;
+    width: 2px;
+    background: var(--indigo);
+  }}
+  .kv-mini {{
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 6px 10px;
+    font-size: 12px;
     color: var(--muted);
   }}
-  .placeholder-tag {{
-    font-size: 12px;
-    font-weight: 600;
-    letter-spacing: 0.06em;
-    color: var(--amber);
-    border: 1px solid rgba(217, 130, 43, 0.45);
-    border-radius: 4px;
-    padding: 2px 10px;
+  .kv-mini div {{
+    background: rgba(247, 245, 240, 0.78);
+    border: 1px solid var(--rule);
+    border-radius: 5px;
+    padding: 5px 8px;
+    display: flex;
+    justify-content: space-between;
   }}
-  .placeholder-card h3 {{ font-size: 16.5px; color: var(--ink); font-family: 'Noto Serif SC', serif; }}
-  .placeholder-card p {{ font-size: 13px; line-height: 1.65; max-width: 280px; }}
+  .kv-mini strong {{ color: var(--ink); font-family: 'Newsreader', Georgia, serif; font-size: 13.5px; }}
+
+  .panel-imgs {{
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    text-align: center;
+  }}
+  .panel-imgs figure {{
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    border-radius: 6px;
+    padding: 6px;
+  }}
+  .panel-imgs img {{
+    width: 100%;
+    max-height: 135px;
+    object-fit: contain;
+    border-radius: 4px;
+    display: block;
+    margin: 0 auto;
+    transition: opacity 0.45s var(--ease), filter 0.45s var(--ease);
+  }}
+  .panel-imgs figcaption {{ font-size: 11.4px; color: var(--muted); margin-top: 4px; }}
+  .panel-note {{
+    font-size: 11.3px;
+    color: var(--muted);
+    line-height: 1.5;
+    border-top: 1px solid var(--rule);
+    padding-top: 7px;
+  }}
+  .live-toast {{
+    font-size: 11.8px;
+    color: #9C5714;
+    background: rgba(217, 130, 43, 0.14);
+    border: 1px solid rgba(217, 130, 43, 0.35);
+    border-radius: 5px;
+    padding: 5px 8px;
+    display: none;
+    line-height: 1.45;
+  }}
+  .live-toast.show {{ display: block; }}
 
   .chart-img {{ width: 100%; height: auto; display: block; border-radius: 4px; }}
 
@@ -1300,18 +1636,18 @@ def main() -> int:
     </div>
   </section>
 
-  <!-- ==================== SLIDE 12: LIMITATIONS, SUMMARY & PLACEHOLDER ==================== -->
+  <!-- ==================== SLIDE 12: LIMITATIONS & SUMMARY ==================== -->
   <section class="slide">
     <div class="wrap">
-      <span class="sec-tag">11 · 客观边界、项目总结与扩展预留</span>
-      <h2>客观局限分析、核心成果总结与后续扩展位</h2>
-      <div class="grid-3">
+      <span class="sec-tag">11 · 客观边界与项目总结</span>
+      <h2>客观局限分析与核心成果总结</h2>
+      <div class="split-even" style="margin-top:10px">
         <div class="end-card">
           <h3>客观边界与已知局限</h3>
           <ul class="clean-list">
-            <li class="amber"><strong>单类别物理尺度适配</strong>：当前 FPFH 半径（3.2 / 9.5 mm）针对 ~8 cm 零件设定，跨尺度新类别需按包围盒比例自适应缩放。</li>
+            <li class="amber"><strong>单类别物理尺度适配</strong>：当前 FPFH 半径（3.2 / 9.5 mm）针对 ~8 cm 零件设定，跨尺度新类别或 3D 打印自采件需按物体尺寸缩放半径并用正常件重新建库。</li>
             <li class="crimson"><strong>残余误报与细微漏检</strong>：验证集 p95 阈值在 21 帧正常测试件上存在 2 例误报（Precision 97.4%），极轻微螺纹擦伤仍有 3/22 漏检。</li>
-            <li><strong>外观支路的光照敏感性</strong>：2D 分支依赖冻结 ImageNet 表征，实际部署需保持稳定均匀打光并依赖干净平面背景。</li>
+            <li><strong>外观支路的光照敏感性</strong>：2D 分支依赖冻结 ImageNet 表征，实拍部署需保持稳定均匀打光并保证零件放置于平整背景桌面。</li>
           </ul>
         </div>
         <div class="end-card teal">
@@ -1322,10 +1658,105 @@ def main() -> int:
             <li class="crimson"><strong>多模态互补突破（P2）</strong>：引入零训练冻结 2D 外观分支并仅用正常验证集标定融合，最终达成 <strong>I-AUROC 0.952 / AUPRO 0.827 / F1 0.908</strong>。</li>
           </ul>
         </div>
-        <div class="placeholder-card">
-          <span class="placeholder-tag">预留扩展位 · 待补充</span>
-          <h3>后续实拍与泛化验证</h3>
-          <p>此处预留用于补充后续自采三维扫描数据或第二类别跨类泛化实验结果（如实拍点云质量、新零件建库效果与实测热力图）。</p>
+      </div>
+      <div class="next-demo-banner">
+        <div><strong>现场交互演示入口</strong>：下一页集成实时扫描导入与五段式动画（结构光采图 → 三维点云生成 → 桌面背景剥离 → 双分支扫描 → 异常热力图），支持本机导入 <code>.tiff + .png</code> / <code>.ply</code> 实时推理，未启后端时可无缝演示内置实测样本。</div>
+        <button id="jumpLiveBtn" type="button">进入现场演示台 →</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== SLIDE 13: LIVE 3D RECONSTRUCTION & HEATMAP DEMO ==================== -->
+  <section class="slide">
+    <div class="wrap">
+      <div class="live-header">
+        <div>
+          <span class="sec-tag">12 · 现场实拍与三维重建交互演示</span>
+          <h2 style="margin-bottom:0">现场扫描导入、点云生成动画与实时缺陷热力图</h2>
+        </div>
+        <div class="live-actions">
+          <span class="srv-pill" id="srvBadge"><span class="srv-dot"></span><span id="srvText">检测本地服务中…</span></span>
+          <input type="file" id="liveFileInput" multiple accept=".tif,.tiff,.png,.jpg,.jpeg,.ply,.pcd" style="display:none">
+          <button class="btn-upload" id="btnPickFile" type="button">📂 从电脑选择文件并演示</button>
+        </div>
+      </div>
+
+      <div class="live-grid">
+        <div class="stage-card" id="stageDropZone">
+          <div class="stage-canvas-wrap">
+            <canvas id="liveStage"></canvas>
+            <div class="stage-badge" id="stageBadge">阶段 1 / 5 · 结构光条纹采图</div>
+            <div class="stage-hint">鼠标拖拽可 360° 旋转视角 · 也可直接将 .tiff/.png/.ply 拖入画布</div>
+            <div class="stage-busy" id="stageBusy">正在执行前景净化与多模态模型推理（约 0.9 秒）…</div>
+          </div>
+          <div class="stage-controls">
+            <div class="stage-steps" id="stageSteps">
+              <button class="step-pill now" data-st="0" type="button">① 结构光采图</button>
+              <button class="step-pill" data-st="1" type="button">② 点云生成</button>
+              <button class="step-pill" data-st="2" type="button">③ 去桌面背景</button>
+              <button class="step-pill" data-st="3" type="button">④ 双分支扫描</button>
+              <button class="step-pill" data-st="4" type="button">⑤ 异常热力图</button>
+            </div>
+            <div class="stage-bar-row">
+              <div class="preset-row">
+                <button class="btn-soft" id="btnReplay" type="button">▶ 重播全流程</button>
+                <button class="btn-soft" id="btnPause" type="button">⏸ 暂停</button>
+              </div>
+              <div class="preset-row" id="presetBtns">
+                <span style="font-size:11.6px;color:var(--muted)">测试集实测样例：</span>
+                <button class="btn-soft active" data-preset="0" type="button">螺纹 thread/000</button>
+                <button class="btn-soft" data-preset="1" type="button">弯曲 bent/013</button>
+                <button class="btn-soft" data-preset="2" type="button">孔洞 hole/000</button>
+                <button class="btn-soft" data-preset="3" type="button">合格 good/000</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="live-panel">
+          <div>
+            <div class="panel-top">
+              <div>
+                <div class="panel-title" id="liveName">thread/000 · 螺纹损伤</div>
+                <div class="panel-sub" id="liveSub">RGBD-2B · 2D 外观主导命中</div>
+              </div>
+              <span class="verdict-pill verdict-wait" id="liveVerdict">重建分析中…</span>
+            </div>
+
+            <div class="gauge-box" style="margin-top:10px">
+              <div class="gauge-head">
+                <span id="liveModeLbl">融合异常得分（阈值 τ = 1.753）</span>
+                <strong id="liveScoreVal">—</strong>
+              </div>
+              <div class="gauge-track">
+                <div class="gauge-fill" id="liveGaugeFill"></div>
+                <div class="gauge-thr" id="liveGaugeThr" style="left:29%"></div>
+              </div>
+            </div>
+
+            <div class="kv-mini" style="margin-top:10px">
+              <div><span>3D 几何支路</span><strong id="kv3d">—</strong></div>
+              <div><span>2D 外观支路</span><strong id="kv2d">—</strong></div>
+              <div><span>前景 / 原始点数</span><strong id="kvPts">—</strong></div>
+              <div><span>单帧推理耗时</span><strong id="kvMs">—</strong></div>
+            </div>
+          </div>
+
+          <div class="panel-imgs">
+            <figure>
+              <img id="liveRgbImg" src="" alt="前景原图">
+              <figcaption>去背景前景输入</figcaption>
+            </figure>
+            <figure>
+              <img id="liveHeatImg" src="" alt="异常热力图" style="opacity:0.18;filter:grayscale(1)">
+              <figcaption>统一色标异常热力图</figcaption>
+            </figure>
+          </div>
+
+          <div class="live-toast" id="liveToast"></div>
+          <div class="panel-note">
+            <strong>导入格式兼容：</strong>多选 <code>xyz.tiff + rgb.png</code> 自动走完整 RGBD-2B 双分支；单选 <code>.tiff</code> 或 <code>.ply / .pcd</code> 自动识别单位并走 FPFH-v2.1 纯 3D 分支。真机联机请运行 <code>python -m app.live_server</code>。
+          </div>
         </div>
       </div>
     </div>
@@ -1335,13 +1766,17 @@ def main() -> int:
 
 <nav class="corner-nav" aria-label="翻页">
   <button id="prevBtn" type="button">上一页</button>
-  <span id="pageIndicator">1 / 12</span>
+  <span id="pageIndicator">1 / 13</span>
   <button id="nextBtn" type="button">下一页</button>
 </nav>
 
 <script>
 (function() {{
   const HERO = {json.dumps(hero_cloud)};
+  const LIVE_PRESETS = {json.dumps(live_presets)};
+  const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:')
+    ? location.origin : 'http://127.0.0.1:8765';
+
   const slides = Array.from(document.querySelectorAll('.slide'));
   const indicator = document.getElementById('pageIndicator');
   let cur = 0;
@@ -1350,16 +1785,36 @@ def main() -> int:
     cur = (idx + slides.length) % slides.length;
     slides.forEach((s, i) => s.classList.toggle('active', i === cur));
     indicator.textContent = (cur + 1) + ' / ' + slides.length;
+    if (cur === slides.length - 1) startLiveAnim(0);
   }}
-  const mHash = location.hash.match(/^#s?(\\d+)$/);
-  if (mHash) go(parseInt(mHash[1], 10) - 1);
   document.getElementById('prevBtn').addEventListener('click', () => go(cur - 1));
   document.getElementById('nextBtn').addEventListener('click', () => go(cur + 1));
+  document.getElementById('jumpLiveBtn').addEventListener('click', () => go(slides.length - 1));
   window.addEventListener('keydown', e => {{
+    if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
     if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') {{ e.preventDefault(); go(cur + 1); }}
     else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {{ e.preventDefault(); go(cur - 1); }}
   }});
 
+  function turboStop(t) {{
+    let r, g, b;
+    if (t < 0.25) {{
+      const k = t / 0.25;
+      r = 40 + k * 8; g = 60 + k * 105; b = 135 + k * 75;
+    }} else if (t < 0.55) {{
+      const k = (t - 0.25) / 0.30;
+      r = 48 + k * 145; g = 165 + k * 42; b = 210 - k * 135;
+    }} else if (t < 0.80) {{
+      const k = (t - 0.55) / 0.25;
+      r = 193 + k * 52; g = 207 - k * 100; b = 75 - k * 45;
+    }} else {{
+      const k = (t - 0.80) / 0.20;
+      r = 245 - k * 55; g = 107 - k * 77; b = 30 - k * 10;
+    }}
+    return [r, g, b];
+  }}
+
+  /* ==================== SLIDE 1 HERO POINT CLOUD ==================== */
   const canvas = document.getElementById('heroCloud');
   const ctx = canvas.getContext('2d');
   let yaw = -0.52, pitch = 0.38, drag = false, lx = 0, ly = 0;
@@ -1373,54 +1828,431 @@ def main() -> int:
   window.addEventListener('pointerup', () => {{ drag = false; }});
 
   function colorStop(t, lum) {{
-    let r, g, b;
-    if (t < 0.33) {{
-      const k = t / 0.33;
-      r = 35 + k * 15; g = 68 + k * 90; b = 118 + k * 25;
-    }} else if (t < 0.66) {{
-      const k = (t - 0.33) / 0.33;
-      r = 50 + k * 178; g = 158 + k * 8; b = 143 - k * 92;
-    }} else {{
-      const k = (t - 0.66) / 0.34;
-      r = 228 - k * 14; g = 166 - k * 112; b = 51 - k * 18;
-    }}
+    const [r, g, b] = turboStop(t);
     const shade = 0.72 + 0.38 * lum;
     return `rgb(${{Math.min(255, Math.round(r * shade))}},${{Math.min(255, Math.round(g * shade))}},${{Math.min(255, Math.round(b * shade))}})`;
   }}
 
   function renderHero() {{
-    const dpr = window.devicePixelRatio || 1;
-    const w = canvas.clientWidth || 500, h = canvas.clientHeight || 390;
-    if (canvas.width !== w * dpr || canvas.height !== h * dpr) {{
-      canvas.width = w * dpr; canvas.height = h * dpr;
-    }}
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
-    if (!drag && cur === 0) yaw += 0.0035;
+    if (cur === 0) {{
+      const dpr = window.devicePixelRatio || 1;
+      const w = canvas.clientWidth || 500, h = canvas.clientHeight || 390;
+      if (canvas.width !== w * dpr || canvas.height !== h * dpr) {{
+        canvas.width = w * dpr; canvas.height = h * dpr;
+      }}
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      if (!drag) yaw += 0.0035;
 
-    const cy = Math.cos(yaw), sy = Math.sin(yaw);
-    const cp = Math.cos(pitch), sp = Math.sin(pitch);
-    const sc = Math.min(w, h) * 0.45;
-    const proj = new Array(HERO.length);
-    for (let i = 0; i < HERO.length; i++) {{
-      const p = HERO[i];
-      const x1 = p[0] * cy - p[2] * sy;
-      const z1 = p[0] * sy + p[2] * cy;
-      const y2 = p[1] * cp - z1 * sp;
-      const z2 = p[1] * sp + z1 * cp;
-      proj[i] = {{ x: w * 0.5 + x1 * sc, y: h * 0.5 + y2 * sc, z: z2, s: p[3], l: p[4] }};
-    }}
-    proj.sort((a, b) => a.z - b.z);
-    for (let i = 0; i < proj.length; i++) {{
-      const q = proj[i];
-      const t = Math.max(0, Math.min(1, (q.s + 0.3) / 5.8));
-      ctx.fillStyle = colorStop(t, q.l);
-      const sz = t > 0.5 ? 3.2 : 2.6;
-      ctx.fillRect(q.x - sz * 0.5, q.y - sz * 0.5, sz, sz);
+      const cy = Math.cos(yaw), sy = Math.sin(yaw);
+      const cp = Math.cos(pitch), sp = Math.sin(pitch);
+      const sc = Math.min(w, h) * 0.45;
+      const proj = new Array(HERO.length);
+      for (let i = 0; i < HERO.length; i++) {{
+        const p = HERO[i];
+        const x1 = p[0] * cy - p[2] * sy;
+        const z1 = p[0] * sy + p[2] * cy;
+        const y2 = p[1] * cp - z1 * sp;
+        const z2 = p[1] * sp + z1 * cp;
+        proj[i] = {{ x: w * 0.5 + x1 * sc, y: h * 0.5 + y2 * sc, z: z2, s: p[3], l: p[4] }};
+      }}
+      proj.sort((a, b) => a.z - b.z);
+      for (let i = 0; i < proj.length; i++) {{
+        const q = proj[i];
+        const t = Math.max(0, Math.min(1, (q.s + 0.3) / 5.8));
+        ctx.fillStyle = colorStop(t, q.l);
+        const sz = t > 0.5 ? 3.2 : 2.6;
+        ctx.fillRect(q.x - sz * 0.5, q.y - sz * 0.5, sz, sz);
+      }}
     }}
     requestAnimationFrame(renderHero);
   }}
   renderHero();
+
+  /* ==================== SLIDE 13 LIVE 5-STAGE RECONSTRUCTION ENGINE ==================== */
+  const lCanvas = document.getElementById('liveStage');
+  const lCtx = lCanvas.getContext('2d');
+  const stageBadge = document.getElementById('stageBadge');
+  const stageBusy = document.getElementById('stageBusy');
+  const stepBtns = Array.from(document.querySelectorAll('#stageSteps .step-pill'));
+  const presetBtns = Array.from(document.querySelectorAll('#presetBtns button'));
+  const liveToast = document.getElementById('liveToast');
+  const srvBadge = document.getElementById('srvBadge');
+  const srvText = document.getElementById('srvText');
+
+  const STAGE_NAMES = [
+    '阶段 1 / 5 · 结构光条纹扫描采图',
+    '阶段 2 / 5 · 二维像素向三维点云生长重建',
+    '阶段 3 / 5 · 3×3 eigh 桌面背景剥离净化',
+    '阶段 4 / 5 · 双分支特征扫描与阈值判别',
+    '阶段 5 / 5 · 异常热力图定格（可拖拽 360° 检查）',
+  ];
+  // Stage time boundaries (seconds): [0..1.4, 1.4..3.3, 3.3..4.7, 4.7..6.1, 6.1+]
+  const T_BOUNDS = [0.0, 1.4, 3.3, 4.7, 6.1, 999.0];
+
+  let activeData = LIVE_PRESETS[0];
+  let animT = 0.0;
+  let animPaused = false;
+  let lastTs = performance.now();
+  let lYaw = 0.0, lPitch = 0.0, userOrbit = false, lDrag = false, lLx = 0, lLy = 0;
+  let serverOnline = false;
+  let lastWatchMtime = 0;
+
+  function showToast(msg) {{
+    if (!msg) {{ liveToast.classList.remove('show'); liveToast.textContent = ''; return; }}
+    liveToast.textContent = msg;
+    liveToast.classList.add('show');
+  }}
+
+  function setPanelForData(d) {{
+    document.getElementById('liveName').textContent = d.name;
+    document.getElementById('liveSub').textContent = `${{d.mode}} · ${{d.subtitle}}`;
+    document.getElementById('liveModeLbl').textContent =
+      `${{d.mode === 'RGBD-2B' ? '融合异常得分' : '纯 3D 异常得分'}}（阈值 τ = ${{d.threshold.toFixed(3)}}）`;
+    document.getElementById('liveRgbImg').src = d.rgb_b64;
+    document.getElementById('liveHeatImg').src = d.heat_b64;
+    document.getElementById('kv3d').textContent = d.score_3d !== null ? d.score_3d.toFixed(3) : '—';
+    document.getElementById('kv2d').textContent = d.score_2d !== null ? d.score_2d.toFixed(3) : '纯 3D 模式';
+    document.getElementById('kvPts').textContent = `${{(d.n_fg / 1000).toFixed(1)}}k / ${{(d.n_raw / 1000).toFixed(1)}}k`;
+    document.getElementById('kvMs').textContent = `${{Math.round(d.timing_ms)}} ms`;
+
+    const maxScale = d.mode === 'RGBD-2B' ? Math.max(6.0, d.score_fused * 1.15) : Math.max(2.6, d.score_fused * 1.15);
+    const thrPct = Math.min(92, Math.max(8, (d.threshold / maxScale) * 100));
+    document.getElementById('liveGaugeThr').style.left = thrPct + '%';
+  }}
+
+  function updateTelemetryAtTime(t) {{
+    const d = activeData;
+    const vEl = document.getElementById('liveVerdict');
+    const scEl = document.getElementById('liveScoreVal');
+    const fillEl = document.getElementById('liveGaugeFill');
+    const heatEl = document.getElementById('liveHeatImg');
+
+    let stIdx = 4;
+    for (let i = 0; i < 5; i++) {{
+      if (t >= T_BOUNDS[i] && t < T_BOUNDS[i + 1]) {{ stIdx = i; break; }}
+    }}
+    stageBadge.textContent = STAGE_NAMES[stIdx];
+    stepBtns.forEach((b, i) => {{
+      b.classList.toggle('now', i === stIdx);
+      b.classList.toggle('done', i < stIdx);
+    }});
+
+    if (t < T_BOUNDS[3]) {{
+      vEl.className = 'verdict-pill verdict-wait';
+      vEl.textContent = stIdx === 0 ? '采图中…' : (stIdx === 1 ? '重建点云…' : '去除桌面…');
+      scEl.textContent = '—';
+      fillEl.style.width = '0%';
+      heatEl.style.opacity = '0.18';
+      heatEl.style.filter = 'grayscale(1)';
+    }} else {{
+      const p4 = Math.min(1, (t - T_BOUNDS[3]) / (T_BOUNDS[4] - T_BOUNDS[3]));
+      const curScore = d.score_fused * p4;
+      const maxScale = d.mode === 'RGBD-2B' ? Math.max(6.0, d.score_fused * 1.15) : Math.max(2.6, d.score_fused * 1.15);
+      const pct = Math.max(2, Math.min(100, (curScore / maxScale) * 100));
+      scEl.textContent = curScore.toFixed(3);
+      fillEl.style.width = pct + '%';
+      fillEl.style.background = curScore > d.threshold ? '#D1493B' : '#2A9D8F';
+      heatEl.style.opacity = String(0.25 + 0.75 * p4);
+      heatEl.style.filter = p4 > 0.85 ? 'none' : `grayscale(${{(1 - p4).toFixed(2)}})`;
+      if (p4 > 0.65) {{
+        vEl.className = d.verdict === 'NG' ? 'verdict-pill verdict-ng' : 'verdict-pill verdict-ok';
+        vEl.textContent = d.verdict === 'NG' ? 'NG · 检出缺陷' : 'OK · 合格通过';
+      }} else {{
+        vEl.className = 'verdict-pill verdict-wait';
+        vEl.textContent = '特征比对中…';
+      }}
+    }}
+  }}
+
+  function startLiveAnim(fromStage) {{
+    animT = T_BOUNDS[fromStage] + (fromStage === 4 ? 0.35 : 0.0);
+    animPaused = false;
+    userOrbit = false;
+    document.getElementById('btnPause').textContent = '⏸ 暂停';
+    setPanelForData(activeData);
+    updateTelemetryAtTime(animT);
+  }}
+
+  window._demoJump = function(st) {{
+    const k = Math.max(0, Math.min(4, st));
+    const snap = [0.70, 2.35, 4.05, 5.45, 6.80][k];
+    animT = snap;
+    animPaused = true;
+    userOrbit = false;
+    document.getElementById('btnPause').textContent = '▶ 继续';
+    setPanelForData(activeData);
+    updateTelemetryAtTime(animT);
+  }};
+
+  stepBtns.forEach(b => b.addEventListener('click', () => {{
+    const st = parseInt(b.dataset.st, 10);
+    startLiveAnim(st);
+  }}));
+  document.getElementById('btnReplay').addEventListener('click', () => startLiveAnim(0));
+  document.getElementById('btnPause').addEventListener('click', () => {{
+    animPaused = !animPaused;
+    document.getElementById('btnPause').textContent = animPaused ? '▶ 继续' : '⏸ 暂停';
+  }});
+  presetBtns.forEach(b => b.addEventListener('click', () => {{
+    const idx = parseInt(b.dataset.preset, 10);
+    presetBtns.forEach(x => x.classList.remove('active'));
+    b.classList.add('active');
+    activeData = LIVE_PRESETS[idx];
+    showToast('');
+    startLiveAnim(0);
+  }}));
+
+  lCanvas.addEventListener('pointerdown', e => {{ lDrag = true; userOrbit = true; lLx = e.clientX; lLy = e.clientY; }});
+  window.addEventListener('pointermove', e => {{
+    if (!lDrag) return;
+    lYaw += (e.clientX - lLx) * 0.0085;
+    lPitch = Math.max(-1.25, Math.min(1.25, lPitch + (e.clientY - lLy) * 0.0085));
+    lLx = e.clientX; lLy = e.clientY;
+  }});
+  window.addEventListener('pointerup', () => {{ lDrag = false; }});
+
+  function smoothstep(a, b, x) {{
+    const u = Math.max(0, Math.min(1, (x - a) / Math.max(b - a, 1e-5)));
+    return u * u * (3 - 2 * u);
+  }}
+
+  function renderLiveStage(now) {{
+    const dt = Math.min(0.05, (now - lastTs) / 1000.0);
+    lastTs = now;
+    if (cur === slides.length - 1) {{
+      if (!animPaused) {{
+        animT += dt;
+        updateTelemetryAtTime(animT);
+      }}
+      const d = activeData;
+      const dpr = window.devicePixelRatio || 1;
+      const w = lCanvas.clientWidth || 720, h = lCanvas.clientHeight || 418;
+      if (lCanvas.width !== w * dpr || lCanvas.height !== h * dpr) {{
+        lCanvas.width = w * dpr; lCanvas.height = h * dpr;
+      }}
+      lCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      lCtx.clearRect(0, 0, w, h);
+
+      // Subtle architectural grid background
+      lCtx.strokeStyle = 'rgba(29, 53, 87, 0.055)';
+      lCtx.lineWidth = 1;
+      for (let gx = 0; gx < w; gx += 36) {{
+        lCtx.beginPath(); lCtx.moveTo(gx, 0); lCtx.lineTo(gx, h); lCtx.stroke();
+      }}
+      for (let gy = 0; gy < h; gy += 36) {{
+        lCtx.beginPath(); lCtx.moveTo(0, gy); lCtx.lineTo(w, gy); lCtx.stroke();
+      }}
+
+      // Stage parameters
+      const p1 = smoothstep(T_BOUNDS[0], T_BOUNDS[1], animT); // fringe sweep
+      const p2 = smoothstep(T_BOUNDS[1], T_BOUNDS[2], animT); // Z extrusion + camera tilt
+      const p3 = smoothstep(T_BOUNDS[2], T_BOUNDS[3], animT); // table background fall-away
+      const p4 = smoothstep(T_BOUNDS[3], T_BOUNDS[4], animT); // scan wave RGB -> heatmap
+
+      if (!userOrbit) {{
+        if (animT < T_BOUNDS[4]) {{
+          lYaw = -0.58 * p2;
+          lPitch = 0.56 * p2;
+        }} else {{
+          const spin = (animT - T_BOUNDS[4]) * 0.24;
+          lYaw = -0.58 + Math.sin(spin) * 0.42;
+          lPitch = 0.56 + Math.cos(spin * 0.7) * 0.12;
+        }}
+      }}
+
+      const cy = Math.cos(lYaw), sy = Math.sin(lYaw);
+      const cp = Math.cos(lPitch), sp = Math.sin(lPitch);
+      const sc = Math.min(w, h) * 0.365 * (0.94 + 0.08 * p3);
+      const cx0 = w * 0.5, cy0 = h * 0.54;
+
+      const proj = [];
+      // 1. Background table points (fade & sink during Stage 3)
+      const bgAlpha = 1.0 - p3;
+      if (bgAlpha > 0.02 && d.bg_pts.length) {{
+        const bgDrop = p3 * 0.42;
+        for (let i = 0; i < d.bg_pts.length; i++) {{
+          const p = d.bg_pts[i];
+          const px = p[0], py = p[1], pz = p[2] * p2 - bgDrop;
+          const x1 = px * cy - pz * sy;
+          const z1 = px * sy + pz * cy;
+          const y2 = py * cp - z1 * sp;
+          const z2 = py * sp + z1 * cp;
+          let r = p[3], g = p[4], b = p[5];
+          if (animT < T_BOUNDS[1]) {{
+            // Structured-light fringe overlay
+            const waveX = -1.45 + 2.9 * p1;
+            const dist = Math.abs(px - waveX);
+            if (dist < 0.36) {{
+              const stripe = 0.5 + 0.5 * Math.sin(px * 44.0 + p1 * 18.0);
+              const env = (1.0 - dist / 0.36) * 0.55;
+              r = r * (1 - env) + (35 + 210 * stripe) * env;
+              g = g * (1 - env) + (115 + 135 * stripe) * env;
+              b = b * (1 - env) + (165 + 85 * stripe) * env;
+            }}
+          }} else if (p3 > 0.01) {{
+            // Desaturate table points as they separate
+            const gr = 148;
+            r = r * (1 - p3) + gr * p3;
+            g = g * (1 - p3) + gr * p3;
+            b = b * (1 - p3) + gr * p3;
+          }}
+          proj.push({{ x: cx0 + x1 * sc, y: cy0 + y2 * sc, z: z2, r, g, b, a: bgAlpha * 0.82, sz: 2.3 }});
+        }}
+      }}
+
+      // 2. Foreground object points
+      const scanX = -1.15 + 2.35 * p4;
+      for (let i = 0; i < d.fg_pts.length; i++) {{
+        const p = d.fg_pts[i];
+        const px = p[0], py = p[1];
+        // Staggered wave extrusion during Stage 2
+        const localGrow = smoothstep(0.0, 0.72, p2 * 1.28 - (px + 0.9) * 0.16);
+        const pz = p[2] * localGrow;
+
+        const x1 = px * cy - pz * sy;
+        const z1 = px * sy + pz * cy;
+        const y2 = py * cp - z1 * sp;
+        const z2 = py * sp + z1 * cp;
+
+        let r = p[3], g = p[4], b = p[5];
+        if (animT < T_BOUNDS[1]) {{
+          const waveX = -1.45 + 2.9 * p1;
+          const dist = Math.abs(px - waveX);
+          if (dist < 0.38) {{
+            const stripe = 0.5 + 0.5 * Math.sin(px * 48.0 + p1 * 20.0);
+            const env = (1.0 - dist / 0.38) * 0.65;
+            r = r * (1 - env) + (30 + 220 * stripe) * env;
+            g = g * (1 - env) + (140 + 115 * stripe) * env;
+            b = b * (1 - env) + (195 + 60 * stripe) * env;
+          }}
+        }} else if (animT >= T_BOUNDS[3]) {{
+          const ht = p[6] * 0.001;
+          const [hr, hg, hb] = turboStop(ht);
+          const blend = smoothstep(px - 0.14, px + 0.14, scanX);
+          const band = Math.exp(-Math.pow((px - scanX) / 0.065, 2));
+          // Blend natural RGB -> rich heatmap color (with subtle shading from original luminance)
+          const lum = 0.68 + 0.34 * ((r * 0.3 + g * 0.59 + b * 0.11) / 255.0);
+          r = r * (1 - blend) + Math.min(255, hr * lum) * blend + band * 75;
+          g = g * (1 - blend) + Math.min(255, hg * lum) * blend + band * 120;
+          b = b * (1 - blend) + Math.min(255, hb * lum) * blend + band * 110;
+        }}
+        const sz = (animT >= T_BOUNDS[3] && p[6] > 550) ? 3.5 : 3.05;
+        proj.push({{ x: cx0 + x1 * sc, y: cy0 + y2 * sc, z: z2, r: Math.min(255, r), g: Math.min(255, g), b: Math.min(255, b), a: 1.0, sz }});
+      }}
+
+      proj.sort((a, b) => a.z - b.z);
+      for (let i = 0; i < proj.length; i++) {{
+        const q = proj[i];
+        lCtx.fillStyle = q.a < 0.99
+          ? `rgba(${{q.r | 0}},${{q.g | 0}},${{q.b | 0}},${{q.a.toFixed(2)}})`
+          : `rgb(${{q.r | 0}},${{q.g | 0}},${{q.b | 0}})`;
+        lCtx.fillRect(q.x - q.sz * 0.5, q.y - q.sz * 0.5, q.sz, q.sz);
+      }}
+
+      // Crisp 2D structured-light projector beam during Stage 1 (top-down flat plane)
+      if (animT < T_BOUNDS[1]) {{
+        const lxPos = cx0 + (-1.35 + 2.7 * p1) * sc;
+        lCtx.strokeStyle = 'rgba(42, 157, 143, 0.55)';
+        lCtx.lineWidth = 2;
+        lCtx.beginPath();
+        lCtx.moveTo(lxPos, 32);
+        lCtx.lineTo(lxPos, h - 26);
+        lCtx.stroke();
+      }}
+    }}
+    requestAnimationFrame(renderLiveStage);
+  }}
+  setPanelForData(activeData);
+  updateTelemetryAtTime(0);
+  requestAnimationFrame(renderLiveStage);
+
+  /* ==================== LIVE SERVER HEALTH, UPLOAD & WATCH ==================== */
+  async function checkServer() {{
+    try {{
+      const res = await fetch(API_BASE + '/api/health', {{ cache: 'no-store' }});
+      if (!res.ok) throw new Error('bad');
+      const j = await res.json();
+      if (j && j.ok) {{
+        serverOnline = true;
+        srvBadge.classList.add('online');
+        srvText.textContent = j.watch_dir
+          ? '本地推理已连接 · 自动监听拍照目录'
+          : '本地推理服务已连接（支持导入新扫描）';
+        return;
+      }}
+    }} catch (_e) {{}}
+    serverOnline = false;
+    srvBadge.classList.remove('online');
+    srvText.textContent = '离线演示模式（启动 live_server 可导入新文件）';
+  }}
+  checkServer();
+  setInterval(checkServer, 6000);
+
+  // Poll camera watch folder when on Slide 13 and server is online
+  setInterval(async () => {{
+    if (!serverOnline || cur !== slides.length - 1) return;
+    try {{
+      const res = await fetch(API_BASE + '/api/latest', {{ cache: 'no-store' }});
+      if (!res.ok) return;
+      const j = await res.json();
+      if (j && j.ok && j.payload && j.payload.watch_mtime && j.payload.watch_mtime > lastWatchMtime) {{
+        lastWatchMtime = j.payload.watch_mtime;
+        activeData = j.payload;
+        presetBtns.forEach(x => x.classList.remove('active'));
+        showToast('');
+        startLiveAnim(0);
+      }}
+    }} catch (_e) {{}}
+  }}, 1800);
+
+  async function handleFileList(fileList) {{
+    if (!fileList || !fileList.length) return;
+    await checkServer();
+    if (!serverOnline) {{
+      showToast('未检测到本地推理服务（127.0.0.1:8765）。请在终端运行：python -m app.live_server 后重试上传；当前可点击下方测试集样例直接演示五段式动画。');
+      return;
+    }}
+    showToast('');
+    stageBusy.classList.add('show');
+    try {{
+      const fd = new FormData();
+      for (const f of fileList) fd.append('files', f, f.name);
+      const res = await fetch(API_BASE + '/api/infer', {{ method: 'POST', body: fd }});
+      const j = await res.json();
+      if (!res.ok || !j.ok) throw new Error((j && j.error) || '推理失败');
+      activeData = j.payload;
+      presetBtns.forEach(x => x.classList.remove('active'));
+      startLiveAnim(0);
+    }} catch (err) {{
+      showToast('导入推理出错：' + (err.message || err));
+    }} finally {{
+      stageBusy.classList.remove('show');
+    }}
+  }}
+
+  const fileInput = document.getElementById('liveFileInput');
+  document.getElementById('btnPickFile').addEventListener('click', () => {{
+    fileInput.value = '';
+    fileInput.click();
+  }});
+  fileInput.addEventListener('change', e => handleFileList(e.target.files));
+
+  const dropZone = document.getElementById('stageDropZone');
+  dropZone.addEventListener('dragover', e => {{ e.preventDefault(); dropZone.classList.add('dragover'); }});
+  dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
+  dropZone.addEventListener('drop', e => {{
+    e.preventDefault();
+    dropZone.classList.remove('dragover');
+    if (e.dataTransfer && e.dataTransfer.files) handleFileList(e.dataTransfer.files);
+  }});
+
+  // Initial URL hash navigation (supports #s1..#s13 and #s13-st0..#s13-st4)
+  const mHash = location.hash.match(/^#s?(\\d+)(?:-st(\\d))?$/);
+  if (mHash) {{
+    go(parseInt(mHash[1], 10) - 1);
+    if (mHash[2] !== undefined) window._demoJump(parseInt(mHash[2], 10));
+  }}
 }})();
 </script>
 </body>

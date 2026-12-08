@@ -50,12 +50,13 @@ point_scores + score_map + image_score
 ├── preprocessing/        A 数据读取与预处理（MVTec 解析、平面去背景、像素索引、缺陷掩码）
 ├── features/             B 多模态局部特征（法线、多尺度 FPFH、冻结 RGB Backbone、缓存）
 ├── detector/             C 异常检测（Coreset 特征库、LOF-5NN、双分支融合、模型存取、单测）
-├── app/                  D 系统集成（接口契约、串联、四联图、HTML/CSV 导出、集成检查）
+├── app/                  D 系统集成（接口契约、四模式 CLI、四联图、HTML/CSV 导出、实时推理服务 live_server.py）
 ├── evaluation/           E 正式评测模块（I-AUROC / P-AUROC / AUPRO、验证集 p95 阈值、消融）
 ├── modules/              A/B/C 适配器（将模块包装为统一契约）
-├── presentation/         12 页交互汇报页（3D_Preview.html）、构建脚本（build_deck.py）与矢量架构图（arch_diagram.py）
+├── presentation/         13 页交互汇报页（3D_Preview.html，含第 13 页现场重建动画台）、构建脚本与矢量架构图
+├── 启动现场演示台.command macOS 一键双击启动本地实时推理服务并自动打开第 13 页演示台
 ├── models/               正式特征库（xyz_v2 / fpfh_v2 / rgb_v2 / rgbd_v2）与验证集阈值
-├── docs/                 正式评测结果（docs/results/formal_eval_p2.json 等）
+├── docs/                 正式评测结果（formal_eval_p2.json 等）与自采建库指南（custom_data_guide.md）
 ├── requirements.txt      纯 3D 路线依赖（NumPy / SciPy / Open3D / scikit-learn / Matplotlib）
 ├── requirements-rgb.txt  多模态 RGB / RGBD 可选依赖（PyTorch / Torchvision，仅冻结推理）
 ├── ab.py                 A/B 命令行入口
@@ -78,7 +79,7 @@ python -m pip install -r requirements-rgb.txt
 
 RGB / RGBD 使用 PyTorch 与 Torchvision，首次运行需下载 ImageNet 权重，之后使用本机缓存。Wide ResNet-50-2 冻结权重，仅做前向推理，支持 Apple MPS 和 CPU。
 
-已验证环境：Python 3.12、NumPy 1.26.4、SciPy 1.17.1、Open3D 0.19.0。
+已验证环境：Python 3.12、NumPy 1.26.4、SciPy 1.17.1、Open3D 0.19.0、PyTorch 2.15.0、Torchvision 0.29.2（Apple MPS / CPU）。
 `Open3D` 仅用于 FPFH 计算；若只想跑 XYZ 基线，可以不装。
 
 ---
@@ -158,7 +159,7 @@ python -m app.cli demo-mvtec --category cable_gland --method rgbd --per-defect 1
 python -m app.cli demo-mvtec --category cable_gland --method rgb --per-defect 1 --out outputs/demo_rgb
 ```
 
-[打开已生成的五类离线演示](outputs/p2_demo_mvtec/index.html)。需要重建特征库并复现四组 P2 对照时运行：
+运行后在本地生成五类离线演示页 `outputs/p2_demo_mvtec/index.html`（`outputs/` 不随 Git 分发）。需要重建特征库并复现四组 P2 对照时运行：
 
 ```bash
 OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1 python -m evaluation.run_eval_p2 --category cable_gland
@@ -171,13 +172,38 @@ python -m detector.build_bank --method xyz
 OMP_NUM_THREADS=4 python -m detector.build_bank --method fpfh
 ```
 
-### 5.6 重新生成 12 页汇报展示页（HTML 幻灯片）
+### 5.6 13 页汇报页与第 13 页三维点云重建动画使用说明
 
+#### A. 离线查看（无需启动任何命令）
+直接双击打开 [presentation/3D_Preview.html](presentation/3D_Preview.html)（方向键 / 空格翻页，支持在地址栏加 `#s1`～`#s13` 直达指定页）。
+- **第 13 页《现场实拍与三维重建交互演示台》** 内置了 4 组真实测试集样本（`螺纹 thread/000`、`弯曲 bent/013`、`孔洞 hole/000`、`合格 good/000`），离线即可完整播放五段式动画：
+  1. **① 结构光采图**：俯视平面叠加条纹光带扫描；
+  2. **② 点云生成**：2D 像素沿真实深度平滑生长为 3D 点云并切入三维视角；
+  3. **③ 去桌面背景**：桌面平面点变为半透明向下剥离消隐，仅留纯净零件；
+  4. **④ 双分支扫描**：三维扫描光带掠过零件表面，实时着色并跳动融合得分与 `OK / NG` 徽章；
+  5. **⑤ 异常热力图定格**：支持鼠标拖拽 **360° 自由旋转**查看缺陷立体位置，右侧同步显示 2D 热力图。
+- 画面下方支持 **「重播全流程」「暂停/继续」** 以及点击 5 个阶段按钮任意跳转。
+
+#### B. 现场导入本机文件实时检测（一键启动）
+由于浏览器无法直接运行本地 Open3D / PyTorch 模型，如需点击第 13 页 **「📂 从电脑选择文件并演示」** 对任意新扫描做实时推理，请先启动本地推理服务：
+
+- **macOS 一键启动（推荐）**：直接在 Finder 中双击根目录的 [启动现场演示台.command](启动现场演示台.command)（会自动加载模型并弹出浏览器直达 `http://127.0.0.1:8765/#s13`；若想从第 1 页封面开始演示，访问 `http://127.0.0.1:8765/` 即可）。
+- **命令行启动**：
+  ```bash
+  OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1 python -m app.live_server --watch outputs/live_inbox
+  ```
+
+看到页面右上角变为绿灯 **`● 本地推理服务已连接`** 后，即可通过以下任一方式导入新文件并自动触发五段式动画：
+1. **点击按钮选文件 / 直接拖入画布**：
+   - **同时多选 `xxx.tiff` + `xxx.png`** → 自动执行完整 **RGBD-2B 双分支** 推理；
+   - **单选 `xxx.tiff` 或 `.ply / .pcd` 点云** → 自动识别毫米/米单位、去桌面背景并执行 **FPFH-v2.1 纯 3D** 推理；
+2. **真机拍照零点击监听**：将 3D 相机软件导出的新扫描保存到 `outputs/live_inbox/`，页面在 2 秒内自动拉取推理结果并播放动画。
+
+#### C. 重新生成 13 页汇报页与自采件建库
 ```bash
 OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1 python presentation/build_deck.py
 ```
-
-产物：[presentation/3D_Preview.html](presentation/3D_Preview.html)（含交互 3D 点云、实时 ROC/分布图、消融柱状图与五类多模态热力图矩阵，浏览器双击打开，支持方向键翻页与打印导出 PDF）。
+自采 3D 打印件重采数据集、目录摆放与一键建库步骤详见 [docs/custom_data_guide.md](docs/custom_data_guide.md)。
 
 ---
 
@@ -250,17 +276,17 @@ j3 表示 3 mm 跳变过滤。2 px 边界带只在物体分数聚合时排除。
 2. **已知局限与工程边界**：
    - **单类别尺度适配**：当前 FPFH 半径（`3.2 / 9.5 mm`）与平面阈值（`2.5 mm`）针对 `cable_gland`（~8 cm 尺度）设定；迁移至尺寸差异较大的其他类别或结构光自采 3D 打印件时，需按物体物理尺度缩放半径并用正常样本重新建库。
    - **误报与漏检**：Mean 与 Max 共用逐像素等权融合热力图，区别仅在物体级聚合；在 21 帧正常测试件上均有 2 例误报（`Precision = 97.4%`），Max 在 `thread` 上仍漏检 3/22 件。
-   - **离线展示说明**：离线演示每类只取一帧，青色真值轮廓仅供对照。[五类演示明细](outputs/p2_demo_mvtec/results.csv) · [P2 验收记录](outputs/p2_evidence/acceptance.txt) · [12 页汇报页](presentation/3D_Preview.html)
+   - **离线展示说明**：离线演示每类只取一帧，青色真值轮廓仅供对照（本地运行产物见 `outputs/p2_demo_mvtec/results.csv` 与 `outputs/p2_evidence/acceptance.txt`）。仓库内可直接查看：[13 页汇报页](presentation/3D_Preview.html) · [自采建库指南](docs/custom_data_guide.md)
 
 ## 8. 团队分工
 
-| 成员 | 模块 | 职责 |
+| 成员 | 模块 | 现行职责 |
 |---|---|---|
-| A | `preprocessing/` | 数据整理、划分、读取、像素索引、单位与有效点 |
-| B | `features/` | 法线与 FPFH、XYZ 基线、缓存、邻域参数实验 |
-| C | `detector/` | 特征库与压缩、最近邻评分、物体级汇总、模型存取 |
-| D | `app/` | 接口契约、统一入口、界面与导出、集成检查 |
-| E | `evaluation/` | 指标（I-AUROC / P-AUROC / AUPRO）、阈值规则、消融、展示 |
+| A | `preprocessing/` | 数据整理与配对、3×3 eigh 去桌面背景、3 mm 深度飞点滤波、像素索引与有效点 |
+| B | `features/` | 体素法线与 69 维多尺度 FPFH+主轴坐标、128 维冻结 RGB（WideResNet50-2）、XYZ 基线与缓存 |
+| C | `detector/` | Coreset 特征库、LOF-5NN、2 px 边界抑制、验证集 Z-score 双分支融合、模型存取与单测 |
+| D | `app/` | 接口契约校验、四模式 CLI（xyz/fpfh/rgb/rgbd）、统一色标四联图、离线网页与实时推理服务 `live_server.py` |
+| E | `evaluation/` | 指标评测（I-AUROC / P-AUROC / AUPRO）、验证集 p95 阈值、消融与防泄漏核查、13 页汇报页 |
 
 ---
 
