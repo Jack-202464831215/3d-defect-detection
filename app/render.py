@@ -18,7 +18,8 @@ import numpy as np
 
 from app.contracts import Prediction, Sample
 
-plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
+plt.rcParams["font.sans-serif"] = ["PingFang SC", "Hiragino Sans GB", "Heiti SC", "STHeiti",
+                                  "Microsoft YaHei", "SimHei", "DejaVu Sans"]
 plt.rcParams["axes.unicode_minus"] = False
 
 CMAP = "inferno"
@@ -37,7 +38,7 @@ def make_figure(sample: Sample, pred: Prediction,
                 vmax: float, threshold: Optional[float] = None,
                 gt_mask: Optional[np.ndarray] = None,
                 title_suffix: str = "", is_mock: bool = False,
-                size: Tuple[float, float] = (13.0, 4.2)):
+                size: Tuple[float, float] = (13.0, 4.2), vmin: float = 0.0):
     """返回 matplotlib Figure（不落盘，便于嵌入 HTML 或直接显示）。"""
     fig = plt.figure(figsize=size, dpi=110)
     gs = fig.add_gridspec(1, 4, width_ratios=[1.0, 1.2, 1.0, 1.1], wspace=0.3)
@@ -63,7 +64,7 @@ def make_figure(sample: Sample, pred: Prediction,
         pts_f, sc_f = pts[finite], sc[finite]
         order = np.argsort(sc_f)                # 高的画在上层，且排除 NaN
         ax1.scatter(pts_f[order, 0], pts_f[order, 1], pts_f[order, 2],
-                    c=sc_f[order], cmap=CMAP, vmin=0, vmax=vmax, s=1.6, linewidths=0)
+                    c=sc_f[order], cmap=CMAP, vmin=vmin, vmax=vmax, s=1.6, linewidths=0)
     ax1.view_init(elev=40, azim=-60)
     span = np.ptp(pts, axis=0)
     span = np.maximum(span, span.max() * 0.12)
@@ -76,10 +77,12 @@ def make_figure(sample: Sample, pred: Prediction,
     base = sample.rgb.astype(np.float32) / 255.0
     heat = np.nan_to_num(pred.score_map, nan=0.0)
     m = pred.prediction_valid_mask
-    disp = base * 0.35
-    norm = np.clip(heat / max(vmax, 1e-9), 0, 1)[..., None]
-    disp = np.where(m[..., None], disp + norm * np.array([1.0, 0.25, 0.05]), disp)
-    ax2.imshow(np.clip(np.nan_to_num(disp, nan=0.0), 0, 1))
+    norm = np.clip((heat - vmin) / max(vmax - vmin, 1e-9), 0.0, 1.0)
+    colors = plt.get_cmap(CMAP)(norm)[..., :3]
+    alpha = np.where(m, np.clip(norm * 0.85, 0.0, 0.85), 0.0)[..., None]
+    ax2.imshow(base * (1.0 - alpha) + colors * alpha)
+    ax2.text(0.5, -0.04, f"色标 {vmin:.4f} – {vmax:.4f}", transform=ax2.transAxes,
+             ha="center", va="top", fontsize=8)
     if gt_mask is not None and np.any(gt_mask):
         ax2.contour(np.asarray(gt_mask, dtype=float), levels=[0.5], colors=["#00e5ff"], linewidths=1.2)
         ax2.set_title("异常热力图与真值边界", fontsize=10)

@@ -17,7 +17,7 @@ if str(_ROOT) not in sys.path:
 from preprocessing.mvtec import ScanRef, discover_scans as _discover  # noqa: E402
 from preprocessing.mvtec import load_sample as _load_sample          # noqa: E402
 
-PREPROCESS_ID = "mvtec-v2-fg-m-to-m-p2.5-e1-j0"
+PREPROCESS_ID = "mvtec-v2-fg-m-to-m-p2.5-e1-j3"
 
 
 def _scan_ref_from_path(path) -> ScanRef:
@@ -36,7 +36,7 @@ def _scan_ref_from_path(path) -> ScanRef:
 
 def load_sample(path, source_unit: str = "m", foreground: bool = True,
                 plane_thresh_m: float = 0.0025, border_erode_px: int = 1,
-                jump_thresh_m: float = 0.0, **_):
+                jump_thresh_m: float = 0.003, **_):
     return _load_sample(
         _scan_ref_from_path(path), source_unit,
         foreground=foreground,

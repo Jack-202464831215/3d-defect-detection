@@ -34,11 +34,13 @@ def _eval_configuration(
     feat_cfg: FeatureConfig,
     fit_kwargs: dict,
     cache_dir: Path,
+    jump_thresh_m: float = 0.0,
+    threshold_mode: str = "max_p95_sigma",
     save_model_path: Path | None = None,
     save_thr_path: Path | None = None,
 ) -> dict:
     def get_pair(ref: ScanRef):
-        s = load_sample(ref, "m", foreground=foreground)
+        s = load_sample(ref, "m", foreground=foreground, jump_thresh_m=jump_thresh_m)
         if feat_cfg.method == "xyz":
             r = extract_features(s, feat_cfg)
         else:
@@ -55,7 +57,7 @@ def _eval_configuration(
     for ref in val_refs:
         s, r = get_pair(ref)
         val_preds.append(det.predict(s, r))
-    thr_info = calibrate_thresholds(val_preds, det.model_id, train_refs[0].category)
+    thr_info = calibrate_thresholds(val_preds, det.model_id, train_refs[0].category, mode=threshold_mode)
     if save_thr_path is not None:
         save_thr_path.parent.mkdir(parents=True, exist_ok=True)
         save_thr_path.write_text(json.dumps(thr_info, indent=2) + "\n", encoding="utf-8")
@@ -94,6 +96,7 @@ def _eval_configuration(
         sub_s = np.array([r["image_score"] for r in rows if r["defect"] == d])
         sub_d = {"n": int(len(sub_s)), "median": float(np.median(sub_s)),
                  "mean": float(np.mean(sub_s)), "min": float(sub_s.min()), "max": float(sub_s.max())}
+        sub_d["hits"] = int((sub_s > thr_info["image_threshold"]).sum())
         if d != "good":
             mask_sel = np.array([(r["defect"] in ("good", d)) for r in rows])
             sub_d["i_auroc_vs_good"] = float(
@@ -140,7 +143,7 @@ def main() -> int:
     fixed_fg_masks = []
     gt_masks = []
     for ref in test_refs:
-        s_fg = load_sample(ref, "m", foreground=True)
+        s_fg = load_sample(ref, "m", foreground=True, jump_thresh_m=0.0)
         gt = load_test_ground_truth(ref, s_fg.image_shape)
         gt_masks.append(gt)
         fixed_fg_masks.append(s_fg.input_valid_mask | gt)
@@ -184,9 +187,10 @@ def main() -> int:
 
     print("\n[2/2] Evaluating Upgraded FPFH v2 Main Method (Foreground, Multi-Scale + Pos, D=69)...", flush=True)
     res_fpfh_v2 = _eval_configuration(
-        "FPFH-v2 (Foreground + MultiScale 3.2+9.5mm + Pos + Coreset-LOF-5NN + Top64)",
+        "FPFH-v2.1 Pure 3D (Margin2+Top64)",
         train_refs, val_refs, test_refs, gt_masks, fixed_fg_masks,
-        foreground=True, feat_cfg=fpfh_v2_cfg, fit_kwargs=v2_fit, cache_dir=args.cache_dir,
+        foreground=True, feat_cfg=fpfh_v2_cfg, fit_kwargs={**v2_fit, "aggregation": "top64-mean", "agg_margin_px": 2},
+        jump_thresh_m=0.003, threshold_mode="p95", cache_dir=args.cache_dir,
         save_model_path=Path("models/fpfh_v2_model.npz"),
         save_thr_path=Path("models/thresholds_fpfh_v2.json"),
     )
@@ -198,8 +202,24 @@ def main() -> int:
 
     ablations = []
     if args.with_ablations:
+        for name, jump, margin, mode in (
+            ("Baseline-FPFH-v2", 0.0, 0, "max_p95_sigma"),
+            ("Baseline-FPFH-v2-p95", 0.0, 0, "p95"),
+            ("Ablation-P1-Jump3mm-Only", 0.003, 0, "p95"),
+            ("Ablation-P1-Margin2-Top64", 0.003, 2, "p95"),
+        ):
+            print(name, flush=True)
+            ablations.append(_eval_configuration(
+                name, train_refs, val_refs, test_refs, gt_masks, fixed_fg_masks,
+                True, fpfh_v2_cfg, {**v2_fit, "agg_margin_px": margin}, args.cache_dir,
+                jump_thresh_m=jump, threshold_mode=mode,
+            ))
         print("\n[Ablation A] Foreground + Legacy Small-Scale FPFH v1 (1.49mm, 1NN+Max)...", flush=True)
-        pilot_v1 = json.loads(Path("models/fpfh_pilot.json").read_text(encoding="utf-8"))
+        pilot_v1_path = Path("models/fpfh_pilot.json")
+        if pilot_v1_path.is_file():
+            pilot_v1 = json.loads(pilot_v1_path.read_text(encoding="utf-8"))
+        else:
+            pilot_v1 = run_pilot(scans, "m", limit=3, foreground=False)
         fpfh_v1_cfg = _cfg_from_trial(pilot_v1, 1)
         abl_fg_v1 = _eval_configuration(
             "Ablation-FG-only (v2 FG + v1 1.49mm FPFH + 1NN Max)",
@@ -255,10 +275,11 @@ def main() -> int:
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
+
     print("\n================ FORMAL EVALUATION SUMMARY ================")
     summary_items = [
         ("XYZ-v2 (FG SO3-Canonical)", res_xyz_v2),
-        ("FPFH-v2 (Main MultiScale+Pos D=69)", res_fpfh_v2),
+        ("FPFH-v2.1 Pure 3D (Margin2+Top64)", res_fpfh_v2),
     ] + [(a["name"], a) for a in ablations]
     for title, item in summary_items:
         im = item["image_metrics"]

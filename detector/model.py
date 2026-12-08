@@ -69,7 +69,14 @@ def _aggregate_scores(valid_scores: np.ndarray, aggregation: str) -> float:
 
 
 class Detector:
-    def __init__(self, bank, metadata):
+    def __init__(self, bank, metadata, agg_margin_px: int = 0):
+        if agg_margin_px < 0:
+            raise ValueError("agg_margin_px must be nonnegative")
+        if agg_margin_px:
+            metadata = dict(metadata, agg_margin_px=agg_margin_px)
+        self.agg_margin_px = metadata.get("agg_margin_px", 0)
+        if self.agg_margin_px < 0:
+            raise ValueError("agg_margin_px must be nonnegative")
         if (bank.dtype != np.float32 or bank.ndim != 2 or not len(bank)
                 or bank.shape[1] != metadata["dimension"]):
             raise ValueError("Invalid model bank")
@@ -127,6 +134,7 @@ class Detector:
         local_scale_norm: bool = False,
         inpaint_holes: bool = False,
         pool_per_frame: int = 600,
+        agg_margin_px: int = 0,
     ):
         """Stream pairs (Sample, FeatureResult) from train/good only."""
         if capacity < 1:
@@ -135,6 +143,8 @@ class Detector:
             raise ValueError(f"Unsupported sampling mode: {sampling}")
         if k_neighbors < 1 or score_smooth_px < 0:
             raise ValueError("Invalid k_neighbors or score_smooth_px")
+        if agg_margin_px < 0:
+            raise ValueError("agg_margin_px must be nonnegative")
         _aggregate_scores(np.zeros(1, dtype=np.float32), aggregation)
 
         rng = np.random.default_rng(seed)
@@ -183,7 +193,7 @@ class Detector:
             and score_smooth_px == 0
             and aggregation == "max-valid"
             and not local_scale_norm
-            and not inpaint_holes
+            and not inpaint_holes and not agg_margin_px
         )
         if is_legacy:
             meta = dict(
@@ -206,7 +216,7 @@ class Detector:
                 inpaint_holes=inpaint_holes,
                 invalid_fill="nan",
             )
-        return cls(bank, meta)
+        return cls(bank, meta, agg_margin_px=agg_margin_px)
 
     def _query_distances(self, queries: np.ndarray, batch_size: int) -> np.ndarray:
         k_eff = min(self.k_neighbors, len(self.bank))
@@ -278,7 +288,13 @@ class Detector:
                 _, nearest_idx = ndimage.distance_transform_edt(~valid_2d, return_indices=True)
                 score_map[voids] = score_map[nearest_idx[0][voids], nearest_idx[1][voids]]
 
-        image_score = _aggregate_scores(scores[rows], self.aggregation) if len(rows) else np.nan
+        agg_rows = rows
+        if self.agg_margin_px and len(rows):
+            dist = ndimage.distance_transform_edt(sample.input_valid_mask)
+            interior = rows[dist.ravel()[pixels[rows]] > self.agg_margin_px]
+            if len(interior) >= 32:
+                agg_rows = interior
+        image_score = _aggregate_scores(scores[agg_rows], self.aggregation) if len(rows) else np.nan
         return dict(point_scores=scores, score_map=score_map,
                     image_score=image_score,
                     prediction_valid_mask=np.isfinite(score_map), model_id=self.model_id,

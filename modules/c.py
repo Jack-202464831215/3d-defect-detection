@@ -21,6 +21,11 @@ DEFAULT_MODELS = {
 
 
 def load_detector(model_path=None, method: str = "xyz", version: str = "auto") -> "Detector":
+    if method == "rgbd":
+        from detector.multimodal import MultimodalDetector
+        return MultimodalDetector.load(model_path or MODELS / "rgbd_v2_model.npz")
+    if method == "rgb" and not model_path:
+        model_path = MODELS / "rgb_v2_model.npz"
     if model_path:
         path = Path(model_path)
     elif method == "xyz":
@@ -74,6 +79,7 @@ class Detector:
         local_scale_norm: bool = True,
         inpaint_holes: bool = True,
         pool_per_frame: int = 600,
+        agg_margin_px: int = 2,
     ) -> None:
         stream = ((x[0], x[1]) if isinstance(x, (tuple, list)) else x for x in pairs)
         self._impl = _HandoffDetector.fit(
@@ -86,6 +92,7 @@ class Detector:
             aggregation=aggregation,
             local_scale_norm=local_scale_norm,
             inpaint_holes=inpaint_holes,
+            agg_margin_px=agg_margin_px,
             pool_per_frame=pool_per_frame,
         )
 

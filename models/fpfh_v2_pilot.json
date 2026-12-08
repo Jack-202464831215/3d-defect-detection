@@ -1,7 +1,7 @@
 {
-  "spacing_m": 0.00023649769806189337,
+  "spacing_m": 0.0002363532366759167,
   "foreground": true,
-  "preprocess_id": "mvtec-v2-fg-m-to-m-p2.5-e1-j0",
+  "preprocess_id": "mvtec-v2-fg-m-to-m-p2.5-e1-j3",
   "training_sample_ids": [
     "8d7586c82dd048b66a1a3011",
     "806e52e5403c9db62cc0c0ca",
@@ -30,28 +30,28 @@
         "extra_fpfh_radius_m": null,
         "pos_weight": 0.0
       },
-      "feature_id": "fpfh-v2-fb656994eb8730654437",
+      "feature_id": "fpfh-v2-6e2bd882ac1e33199f0b",
       "dimension": 33,
-      "median_seconds": 0.09300429999711923,
-      "mean_coverage": 0.9999564316080295,
+      "median_seconds": 0.05952683299983619,
+      "mean_coverage": 0.9999848305573252,
       "frames": [
         {
           "sample_id": "e630a5564b101eb1242c646c",
-          "points": 24698,
-          "valid_fraction": 0.9999595108915702,
-          "seconds": 0.10831929999403656
+          "points": 24573,
+          "valid_fraction": 1.0,
+          "seconds": 0.07027312500031258
         },
         {
           "sample_id": "aa7068ac71cacb9092aa9450",
-          "points": 22728,
+          "points": 22647,
           "valid_fraction": 1.0,
-          "seconds": 0.08911210000223946
+          "seconds": 0.05952683299983619
         },
         {
           "sample_id": "314374e2ce31aaac69725f03",
-          "points": 22169,
-          "valid_fraction": 0.9999097839325184,
-          "seconds": 0.09300429999711923
+          "points": 21974,
+          "valid_fraction": 0.9999544916719759,
+          "seconds": 0.0569620419992134
         }
       ]
     },
@@ -76,28 +76,28 @@
         "extra_fpfh_radius_m": 0.0095,
         "pos_weight": 6.0
       },
-      "feature_id": "fpfh-v2-40149f74b958f07bfcb2",
+      "feature_id": "fpfh-v2-05241f4421e4d873b09f",
       "dimension": 69,
-      "median_seconds": 0.1722442999962368,
-      "mean_coverage": 0.9998966573769404,
+      "median_seconds": 0.11310045899881516,
+      "mean_coverage": 0.9999110385524101,
       "frames": [
         {
           "sample_id": "e630a5564b101eb1242c646c",
-          "points": 24698,
-          "valid_fraction": 0.9999595108915702,
-          "seconds": 0.20342510000045877
+          "points": 24573,
+          "valid_fraction": 0.9999593049281732,
+          "seconds": 0.13348270800088358
         },
         {
           "sample_id": "aa7068ac71cacb9092aa9450",
-          "points": 22728,
-          "valid_fraction": 0.9999560014079549,
-          "seconds": 0.17198170000483515
+          "points": 22647,
+          "valid_fraction": 0.9999558440411533,
+          "seconds": 0.11310045899881516
         },
         {
           "sample_id": "314374e2ce31aaac69725f03",
-          "points": 22169,
-          "valid_fraction": 0.999774459831296,
-          "seconds": 0.1722442999962368
+          "points": 21974,
+          "valid_fraction": 0.9998179666879039,
+          "seconds": 0.11085320900019724
         }
       ]
     },
@@ -122,28 +122,28 @@
         "extra_fpfh_radius_m": 0.0095,
         "pos_weight": 0.0
       },
-      "feature_id": "fpfh-v2-35a81fa6e7791388b333",
+      "feature_id": "fpfh-v2-9e4715ad767359b15667",
       "dimension": 66,
-      "median_seconds": 0.1673988000038662,
-      "mean_coverage": 0.9998966573769404,
+      "median_seconds": 0.10995237499992072,
+      "mean_coverage": 0.9999110385524101,
       "frames": [
         {
           "sample_id": "e630a5564b101eb1242c646c",
-          "points": 24698,
-          "valid_fraction": 0.9999595108915702,
-          "seconds": 0.19665420000092126
+          "points": 24573,
+          "valid_fraction": 0.9999593049281732,
+          "seconds": 0.1308333329998277
         },
         {
           "sample_id": "aa7068ac71cacb9092aa9450",
-          "points": 22728,
-          "valid_fraction": 0.9999560014079549,
-          "seconds": 0.16576549999444978
+          "points": 22647,
+          "valid_fraction": 0.9999558440411533,
+          "seconds": 0.1095528749992809
         },
         {
           "sample_id": "314374e2ce31aaac69725f03",
-          "points": 22169,
-          "valid_fraction": 0.999774459831296,
-          "seconds": 0.1673988000038662
+          "points": 21974,
+          "valid_fraction": 0.9998179666879039,
+          "seconds": 0.10995237499992072
         }
       ]
     }

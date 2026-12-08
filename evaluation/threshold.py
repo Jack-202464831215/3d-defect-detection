@@ -16,6 +16,7 @@ def calibrate_thresholds(
     image_quantile: float = 0.95,
     sigma_k: float = 2.5,
     pixel_quantile: float = 0.995,
+    mode: str = "p95",
 ) -> dict:
     img_scores = np.array(
         [p["image_score"] for p in val_predictions if np.isfinite(p["image_score"])],
@@ -33,13 +34,17 @@ def calibrate_thresholds(
 
     q_thr = float(np.percentile(img_scores, image_quantile * 100.0))
     s_thr = float(np.mean(img_scores) + sigma_k * np.std(img_scores))
-    image_threshold = max(q_thr, s_thr)
+    if mode not in ("p95", "max_p95_sigma"):
+        raise ValueError(f"Unknown threshold mode: {mode}")
+    image_threshold = q_thr if mode == "p95" else max(q_thr, s_thr)
+    rule = f"p{image_quantile*100:g}" if mode == "p95" else f"max(p{image_quantile*100:g}, mean+{sigma_k:g}*std)"
+    median = float(np.median(img_scores))
     pixel_threshold = float(np.percentile(pt_scores, pixel_quantile * 100.0))
 
     return {
         "category": category,
         "model_id": model_id,
-        "rule": f"max(p{image_quantile*100:g}, mean+{sigma_k:g}*std) on validation/good; pixel=p{pixel_quantile*100:g}",
+        "rule": f"{rule} on validation/good; pixel=p{pixel_quantile*100:g}",
         "n_validation_frames": int(len(img_scores)),
         "image_threshold": image_threshold,
         "pixel_threshold": pixel_threshold,
@@ -48,7 +53,10 @@ def calibrate_thresholds(
             "std": float(np.std(img_scores)),
             "min": float(np.min(img_scores)),
             "max": float(np.max(img_scores)),
-            "p95": q_thr,
+            "p95": float(np.percentile(img_scores, 95)),
+            "median": median,
+            "mad_sigma": float(1.4826 * np.median(np.abs(img_scores - median))),
+            "mean_plus_2.5std": float(img_scores.mean() + 2.5 * img_scores.std()),
             "val_false_positive_rate": float((img_scores > image_threshold).mean()),
         },
     }

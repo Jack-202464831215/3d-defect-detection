@@ -31,6 +31,8 @@ def make_config(**cfg) -> FeatureConfig:
 
 def pilot_config(method: str = "fpfh", trial_index: int = 1, version: str = "auto") -> dict:
     """读取特征配置（默认优先读取 v2 前景多尺度配置的中档 trials[1]）。"""
+    if method in ("rgb", "rgbd"):
+        return {"method": method}
     if method == "xyz":
         return {"method": "xyz", "canonical_xyz": version != "v1"}
     if version == "v1":
@@ -50,8 +52,24 @@ def pilot_config(method: str = "fpfh", trial_index: int = 1, version: str = "aut
 
 
 def extract_features(sample, **cfg):
+    if cfg.get("method") in ("rgb", "rgbd"):
+        from features.rgb_backbone import extract_rgb
+        rgb = extract_rgb(sample)
+        if cfg["method"] == "rgb":
+            return rgb
+        import numpy as np
+        from dataclasses import replace
+        geometry = _extract(sample, make_config(**pilot_config("fpfh", version="v2")))
+        return replace(geometry, features=np.concatenate((geometry.features, rgb.features),axis=1),
+                       feature_id=geometry.feature_id + "+" + rgb.feature_id)
     return _extract(sample, make_config(**cfg))
 
 
 def feature_id(**cfg) -> str:
+    if cfg.get("method") in ("rgb", "rgbd"):
+        from features.rgb_backbone import RGBConfig
+        if cfg["method"] == "rgb":
+            return RGBConfig.feature_id
+        geometry = make_config(**pilot_config("fpfh", version="v2"))
+        return geometry.feature_id + "+" + RGBConfig.feature_id
     return make_config(**cfg).feature_id

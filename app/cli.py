@@ -14,6 +14,8 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
+from functools import partial
 import datetime as _dt
 import json
 import os
@@ -72,7 +74,7 @@ def _run_and_export(
         if pred.status != "ok":
             print(f"  [{s.sample_id}] 失败：{diag.get('error')}", flush=True)
 
-    vmax = export.compute_vmax(preds)
+    vmin, vmax = export.compute_score_range(preds)
     os.makedirs(out_dir, exist_ok=True)
     gt_list = gt_masks or [None] * len(samples)
     lab_list = labels or [None] * len(samples)
@@ -82,7 +84,7 @@ def _run_and_export(
             verdict = "异常" if p.image_score > image_threshold else "正常"
             suffix = (f"{tag} · 判定:{verdict}" if tag else f"判定:{verdict}")
         fig = render.make_figure(
-            s, p, vmax=vmax, threshold=pixel_threshold, gt_mask=gtm,
+            s, p, vmin=vmin, vmax=vmax, threshold=pixel_threshold, gt_mask=gtm,
             is_mock=pipeline.modules.is_mock, title_suffix=suffix,
         )
         png = render.figure_to_bytes(fig)
@@ -100,7 +102,8 @@ def _run_and_export(
         "model_id": rows[0]["model_id"] if rows else "-",
         "is_mock": pipeline.modules.is_mock,
         "time": _now(),
-        "vmax": round(vmax, 6),
+        "vmin": vmin,
+        "vmax": vmax,
         "n_samples": len(samples),
         "modules": pipeline.modules.name,
         "elapsed_sec": round(time.perf_counter() - t0, 2),
@@ -193,6 +196,9 @@ def _prepare_real_pipeline(method: str, model_path: str = "", version: str = "au
     detector = modules.load_detector(model_path=model_path or None, method=method, version=version)
     meta_proc = detector.metadata.get("preprocess_id", "")
     is_fg = meta_proc.startswith("mvtec-v2-fg")
+    if is_fg:
+        jump_m = float(meta_proc.rsplit("-j", 1)[1]) / 1000
+        modules = replace(modules, load_sample=partial(modules.load_sample, jump_thresh_m=jump_m))
     cfg_ver = "v2" if is_fg else "v1"
     cfg = _b.pilot_config(method, version=cfg_ver)
     pipeline = Pipeline(modules, detector=detector, config=cfg)
@@ -244,29 +250,32 @@ def cmd_demo_mvtec(args) -> int:
 
 def cmd_predict(args) -> int:
     modules = load_modules(args.mode)
+    gt_mask = None
+    thr = None
     if args.mock or modules.is_mock:
         sample = make_sample("live_demo", defect=args.defect, seed=args.seed)
         train, _ = build_mock_dataset(n_normal=8, n_anomalous=0)
         pipeline = Pipeline(modules)
         pipeline.build_bank(train)
-        _run_and_export([sample], [None], pipeline, args.out, tag="单样本")
-        print(f"[完成] {args.out}/index.html")
-        return 0
-
-    if not args.path:
-        raise SystemExit("真实模式下单样本预测请提供 --path <.../xyz/000.tiff>")
-    import modules.a as _a
-    _, pipeline, _, is_fg, thr = _prepare_real_pipeline(args.method, args.model, "auto")
-    sample = _a.load_sample(args.path, foreground=is_fg)
-    gt_mask = None
-    if args.show_gt and "/test/" in args.path.replace("\\", "/"):
-        gt_mask = _a.load_gt_mask(args.path)
-    _run_and_export(
+    else:
+        if not args.path:
+            raise SystemExit("真实模式下单样本预测请提供 --path <.../xyz/000.tiff>")
+        import modules.a as _a
+        modules, pipeline, _, is_fg, thr = _prepare_real_pipeline(args.method, args.model, "auto")
+        sample = modules.load_sample(args.path, foreground=is_fg)
+        if args.show_gt and "/test/" in args.path.replace("\\", "/"):
+            gt_mask = _a.load_gt_mask(args.path)
+    res = _run_and_export(
         [sample], [None], pipeline, args.out, tag="单样本",
         gt_masks=[gt_mask],
         pixel_threshold=thr["pixel_threshold"] if thr else None,
         image_threshold=thr["image_threshold"] if thr else None,
     )
+    failed = [p for p in res["preds"] if p.status != "ok"]
+    if failed:
+        for pred in failed:
+            print(f"[预测失败] {pred.sample_id} ({pred.status})", file=sys.stderr)
+        return 1
     print(f"[完成] {args.out}/index.html")
     return 0
 
@@ -320,7 +329,9 @@ def cmd_batch(args) -> int:
         samples.append(s)
         labels.append(it["label"] or "good")
         gt_masks.append(gtm if args.show_gt else None)
-        s_fg = s if is_fg else modules.load_sample(it["path"], foreground=True)
+        s_fg = s if s.preprocess_id.endswith("-j0") and is_fg else modules.load_sample(
+            it["path"], foreground=True, jump_thresh_m=0.0
+        )
         fixed_fg.append(s_fg.input_valid_mask | gtm)
 
     res = _run_and_export(
@@ -376,7 +387,7 @@ def main(argv=None) -> int:
     p = sub.add_parser("demo-mvtec", help="真实数据 + 真实模块端到端演示")
     p.add_argument("--data-root", default="data/raw")
     p.add_argument("--category", default="cable_gland")
-    p.add_argument("--method", default="fpfh", choices=["xyz", "fpfh"])
+    p.add_argument("--method", default="fpfh", choices=["xyz", "fpfh", "rgb", "rgbd"])
     p.add_argument("--version", default="auto", choices=["auto", "v2", "v1"])
     p.add_argument("--model", default="")
     p.add_argument("--per-defect", type=int, default=2)
@@ -387,7 +398,7 @@ def main(argv=None) -> int:
 
     p = sub.add_parser("predict", help="单样本预测")
     p.add_argument("--path", default="")
-    p.add_argument("--method", default="fpfh", choices=["xyz", "fpfh"])
+    p.add_argument("--method", default="fpfh", choices=["xyz", "fpfh", "rgb", "rgbd"])
     p.add_argument("--model", default="")
     p.add_argument("--show-gt", action="store_true")
     p.add_argument("--mock", action="store_true")
@@ -408,7 +419,7 @@ def main(argv=None) -> int:
     p = sub.add_parser("batch", help="测试集批量预测与指标评测")
     p.add_argument("--data-root", default="data/raw")
     p.add_argument("--category", default="cable_gland")
-    p.add_argument("--method", default="fpfh", choices=["xyz", "fpfh"])
+    p.add_argument("--method", default="fpfh", choices=["xyz", "fpfh", "rgb", "rgbd"])
     p.add_argument("--model", default="")
     p.add_argument("--limit", type=int, default=0)
     p.add_argument("--show-gt", action="store_true", default=True)

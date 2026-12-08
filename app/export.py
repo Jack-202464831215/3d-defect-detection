@@ -137,7 +137,7 @@ def write_html(path: str, items: List[Dict], meta: Dict) -> None:
 </style></head><body>
 <div class="container">
   <h1>三维表面异常检测 · 样本记录</h1>
-  <div class="sub">模型标识 {html.escape(str(meta.get('model_id','—')))} &nbsp;·&nbsp; 共 {len(items)} 件扫描样本 &nbsp;·&nbsp; 全页统一色标上限 {meta.get('vmax', 0):.4f}</div>
+  <div class="sub">模型标识 {html.escape(str(meta.get('model_id','—')))} &nbsp;·&nbsp; 共 {len(items)} 件扫描样本 &nbsp;·&nbsp; 全页统一色标 {meta.get('vmin', 0):.4f} – {meta.get('vmax', 0):.4f}</div>
   {warn}
   <div class="stack">{''.join(plates)}</div>
   <h2>结果汇总</h2>
@@ -163,14 +163,20 @@ def collect_row(sample: Sample, pred: Prediction, gt: Optional[str] = None) -> D
     return row
 
 
-def compute_vmax(preds: List[Prediction], percentile: float = 99.0) -> float:
-    vals = [p.point_scores for p in preds if p is not None and p.status == "ok"]
-    if not vals:
-        return 1.0
-    allv = np.concatenate([v[np.isfinite(v)] for v in vals if len(v)])
-    if allv.size == 0:
-        return 1.0
-    return float(np.percentile(allv, percentile)) or 1.0
+def compute_score_range(preds: List[Prediction], percentile: float = 99.5) -> tuple[float, float]:
+    scores = [p.point_scores[np.isfinite(p.point_scores)] for p in preds
+              if p is not None and p.status == "ok"]
+    vals = np.concatenate(scores) if scores else np.empty(0)
+    if not vals.size:
+        return 0.0, 1.0
+    vmin, vmax = map(float, np.percentile(vals, [50, percentile]))
+    if vmax <= vmin + 1e-6:
+        vmin = 0.0
+    return vmin, vmax if vmax > vmin + 1e-6 else 1.0
+
+
+def compute_vmax(preds: List[Prediction], percentile: float = 99.5) -> float:
+    return compute_score_range(preds, percentile)[1]
 
 
 def write_meta(path: str, meta: Dict) -> None:

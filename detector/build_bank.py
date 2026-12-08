@@ -20,7 +20,7 @@ def main():
     parser.add_argument("--method", choices=("xyz", "fpfh"), required=True)
     parser.add_argument("--version", choices=("v2", "v1"), default="v2")
     parser.add_argument("--trial-index", type=int, default=1)
-    parser.add_argument("--capacity", type=int, default=20000)
+    parser.add_argument("--capacity", type=int, default=25000)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--cache-dir", type=Path, default=Path("outputs/ab/cache"))
     parser.add_argument("--out", type=Path, default=None)
@@ -66,7 +66,7 @@ def main():
             sampling="greedy-coreset-v1",
             k_neighbors=5,
             score_smooth_px=3,
-            aggregation="top64-mean",
+            aggregation="top64-mean", agg_margin_px=2,
             local_scale_norm=True,
             inpaint_holes=True,
         )

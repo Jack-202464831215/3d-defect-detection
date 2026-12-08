@@ -88,7 +88,7 @@ def extract_foreground_mask(
     valid: np.ndarray,
     plane_thresh_m: float = 0.0025,
     border_erode_px: int = 1,
-    jump_thresh_m: float = 0.0,
+    jump_thresh_m: float = 0.003,
     seed: int = 0,
 ) -> np.ndarray:
     """Remove tabletop plane, border clutter, and silhouette flying pixels without using GT."""
@@ -121,8 +121,9 @@ def extract_foreground_mask(
         return valid
     pts_in = pts[inliers]
     center = pts_in.mean(axis=0)
-    _, _, vh = np.linalg.svd(pts_in - center, full_matrices=False)
-    nrm = vh[2]
+    diff = (pts_in - center).astype(np.float64)
+    _, evecs = np.linalg.eigh(diff.T @ diff)
+    nrm = evecs[:, 0]
     if float(np.dot(nrm, -center)) < 0.0:
         nrm = -nrm
     above = ((pts - center) @ nrm) >= plane_thresh_m
@@ -157,11 +158,11 @@ def extract_foreground_mask(
     # Filter sensor flying pixels at steep 2D depth discontinuities.
     if jump_thresh_m > 0:
         nbr_ok = np.zeros(valid.shape, dtype=int)
-        for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-            shifted_xyz = np.roll(xyz_m, (dr, dc), axis=(0, 1))
-            shifted_fg = np.roll(fg, (dr, dc), axis=(0, 1))
-            dist = np.linalg.norm(xyz_m - shifted_xyz, axis=2)
-            nbr_ok += (fg & shifted_fg & (dist < jump_thresh_m)).astype(int)
+        for first, second in ((np.s_[:-1, :], np.s_[1:, :]), (np.s_[:, :-1], np.s_[:, 1:])):
+            dist = np.linalg.norm(xyz_m[first] - xyz_m[second], axis=2)
+            close = fg[first] & fg[second] & (dist < jump_thresh_m)
+            nbr_ok[first] += close
+            nbr_ok[second] += close
         fg = fg & (nbr_ok >= 2)
 
     return fg if int(fg.sum()) >= 64 else valid
@@ -173,7 +174,7 @@ def load_sample(
     foreground: bool = True,
     plane_thresh_m: float = 0.0025,
     border_erode_px: int = 1,
-    jump_thresh_m: float = 0.0,
+    jump_thresh_m: float = 0.003,
 ) -> Sample:
     """Flatten in row-major order; preserve each point's original pixel index."""
     if source_unit not in UNIT_TO_METERS:

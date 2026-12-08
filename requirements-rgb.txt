@@ -1,0 +1,3 @@
+# Optional frozen RGB/RGBD feature extractor
+torch
+torchvision

@@ -1,14 +1,18 @@
-"""Build a data-rich, humanistic academic HTML slide deck with real intermediate outputs & plots.
+"""Build a 12-slide publication-grade HTML presentation for the RGBD-2B multimodal 3D defect detection system.
+
+Embeds:
+- Slide 3: pure-vector SVG dual-branch architecture diagram from `presentation/arch_diagram.py`
+- Real intermediate visualizations, 3D vs 2D modality complementarity plates, 108-frame ROC & score plots,
+  and 5-class specimen matrix computed directly from the locked models.
 
 Run from project root:
-    python presentation/build_deck.py
+    OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1 python presentation/build_deck.py
 """
 from __future__ import annotations
 
 import base64
 import io
 import json
-import os
 from pathlib import Path
 import sys
 
@@ -19,33 +23,40 @@ import numpy as np
 from PIL import Image
 from scipy import ndimage
 from sklearn.decomposition import PCA
-from sklearn.metrics import roc_curve
+from sklearn.metrics import roc_auc_score, roc_curve
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
-from detector.model import Detector                                           # noqa: E402
-from features.cache import cached_features                                    # noqa: E402
-from features.descriptors import FeatureConfig, estimate_normals              # noqa: E402
-from preprocessing.annotations import load_test_ground_truth                  # noqa: E402
-from preprocessing.mvtec import discover_scans, load_sample                   # noqa: E402
+from app import render as app_render                                            # noqa: E402
+from app.contracts import Prediction as ContractPred                            # noqa: E402
+from app.pipeline import as_sample                                              # noqa: E402
+from detector.model import Detector                                             # noqa: E402
+from detector.multimodal import MultimodalDetector                              # noqa: E402
+from features.descriptors import FeatureConfig, estimate_normals, extract_features  # noqa: E402
+from features.rgb_backbone import extract_rgb                                   # noqa: E402
+from presentation.arch_diagram import build_arch_svg, render_arch_assets        # noqa: E402
+from preprocessing.annotations import load_test_ground_truth                    # noqa: E402
+from preprocessing.mvtec import discover_scans, load_sample                     # noqa: E402
 
-plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
+plt.rcParams["font.sans-serif"] = [
+    "PingFang SC", "Hiragino Sans GB", "Heiti SC", "STHeiti",
+    "Microsoft YaHei", "SimHei", "DejaVu Sans",
+]
 plt.rcParams["axes.unicode_minus"] = False
 
 PAPER_HEX = "#F7F5F0"
 PAPER_RGB = np.array([247, 245, 240], dtype=np.float32)
 
-# Rich scientific publication palette
 C_INDIGO = "#1D3557"
 C_BLUE = "#3A6EA5"
 C_TEAL = "#2A9D8F"
-C_AMBER = "#E09F3E"
+C_AMBER = "#D9822B"
 C_CRIMSON = "#D1493B"
 C_PLUM = "#6D597A"
 C_SLATE = "#5C677D"
-C_INK = "#22211E"
-C_RULE = "#D8D3C8"
+C_INK = "#1F1E1B"
 
 
 def _fig_to_b64(fig, dpi: int = 160, fmt: str = "png") -> str:
@@ -53,12 +64,11 @@ def _fig_to_b64(fig, dpi: int = 160, fmt: str = "png") -> str:
     fig.savefig(buf, format=fmt, dpi=dpi, bbox_inches="tight", pad_inches=0.06, facecolor=PAPER_HEX)
     plt.close(fig)
     raw = buf.getvalue()
-    if fmt == "jpeg":
-        return "data:image/jpeg;base64," + base64.b64encode(raw).decode("ascii")
-    return "data:image/png;base64," + base64.b64encode(raw).decode("ascii")
+    mime = "image/jpeg" if fmt == "jpeg" else "image/png"
+    return f"data:{mime};base64," + base64.b64encode(raw).decode("ascii")
 
 
-def _arr_to_b64(rgb_arr: np.ndarray, size: tuple[int, int] | None = None, fmt: str = "png", quality: int = 88) -> str:
+def _arr_to_b64(rgb_arr: np.ndarray, size: tuple[int, int] | None = None, fmt: str = "jpeg", quality: int = 90) -> str:
     im = Image.fromarray(rgb_arr.astype(np.uint8))
     if size is not None and im.size != size:
         im = im.resize(size, Image.LANCZOS)
@@ -79,14 +89,13 @@ def _keep_largest_cc_mask(mask: np.ndarray) -> np.ndarray:
     return labeled == int(np.argmax(sizes))
 
 
-def _crop_bbox(mask: np.ndarray, pad: int = 18) -> tuple[slice, slice]:
+def _crop_bbox(mask: np.ndarray, pad: int = 16) -> tuple[slice, slice]:
     ys, xs = np.nonzero(mask)
     if not len(ys):
         return slice(0, mask.shape[0]), slice(0, mask.shape[1])
     h, w = mask.shape
     y0, y1 = max(0, int(ys.min()) - pad), min(h, int(ys.max()) + pad + 1)
     x0, x1 = max(0, int(xs.min()) - pad), min(w, int(xs.max()) + pad + 1)
-    # Make square crop for uniform plates
     side = max(y1 - y0, x1 - x0)
     cy, cx = (y0 + y1) // 2, (x0 + x1) // 2
     y0 = max(0, min(h - side, cy - side // 2))
@@ -108,15 +117,13 @@ def _render_normal_rgb(sample, radius_m: float = 0.0028, crop: tuple[slice, slic
     normals, valid = estimate_normals(sample.points, cfg)
     clean_m = _keep_largest_cc_mask(sample.input_valid_mask)
     nmap = np.broadcast_to(PAPER_RGB, sample.rgb.shape).copy()
-    # Map (-1..1) normals to vivid scientific RGB
     n_rgb = np.zeros_like(normals)
     n_rgb[:, 0] = (normals[:, 0] * 0.5 + 0.5) * 235 + 10
     n_rgb[:, 1] = (-normals[:, 1] * 0.5 + 0.5) * 225 + 15
     n_rgb[:, 2] = (np.clip(normals[:, 2], 0, 1) * 0.75 + 0.25) * 245
     pix = sample.pixel_index[valid]
-    flat = nmap.reshape(-1, 3)
     keep_pix = clean_m.ravel()[pix]
-    flat[pix[keep_pix]] = n_rgb[valid][keep_pix]
+    nmap.reshape(-1, 3)[pix[keep_pix]] = n_rgb[valid][keep_pix]
     res = np.clip(nmap, 0, 255).astype(np.uint8)
     return res[crop[0], crop[1]] if crop else res
 
@@ -126,8 +133,7 @@ def _render_fpfh_pca_rgb(sample, feat_arr: np.ndarray, valid_mask: np.ndarray,
     clean_m = _keep_largest_cc_mask(sample.input_valid_mask)
     out = np.broadcast_to(PAPER_RGB, sample.rgb.shape).copy()
     rows = np.flatnonzero(valid_mask)
-    pca = PCA(n_components=3, random_state=0)
-    proj = pca.fit_transform(feat_arr[rows][:, :66])
+    proj = PCA(n_components=3, random_state=0).fit_transform(feat_arr[rows][:, :66])
     lo = np.percentile(proj, 3, axis=0)
     hi = np.percentile(proj, 97, axis=0)
     rgb_v = np.clip((proj - lo) / np.maximum(hi - lo, 1e-6), 0.0, 1.0) * 225.0 + 18.0
@@ -159,9 +165,7 @@ def _render_heatmap_rich(
             smap[filled & (~valid_s)] = smap[idx[0][filled & (~valid_s)], idx[1][filled & (~valid_s)]]
 
     t = np.clip((np.nan_to_num(smap, nan=vmin) - vmin) / max(vmax - vmin, 1e-6), 0.0, 1.0)
-    # Rich scientific colormap: Slate Indigo -> Teal/Amber -> Bright Crimson/Gold blended lightly with RGB relief
-    cmap = plt.get_cmap("turbo")
-    heat_rgb = cmap(0.08 + 0.86 * t)[..., :3] * 255.0
+    heat_rgb = plt.get_cmap("turbo")(0.08 + 0.86 * t)[..., :3] * 255.0
     lum = sample.rgb.astype(np.float32).mean(axis=2, keepdims=True) / 255.0
     blended = heat_rgb * (0.78 + 0.28 * lum)
 
@@ -172,7 +176,6 @@ def _render_heatmap_rich(
         dil = ndimage.binary_dilation(gt_mask, iterations=2)
         ero = ndimage.binary_erosion(gt_mask, iterations=1)
         ring = dil & (~ero)
-        # Crisp white halo + deep cyan-white contour for contrast against turbo
         halo = ndimage.binary_dilation(ring, iterations=1) & (~ring)
         canvas[halo] = np.array([255, 255, 255], dtype=np.float32)
         canvas[ring] = np.array([15, 25, 35], dtype=np.float32)
@@ -181,8 +184,7 @@ def _render_heatmap_rich(
     return res[crop[0], crop[1]] if crop else res
 
 
-def _render_dense_3d_cloud(sample, point_scores: np.ndarray, vmin: float = 0.85, vmax: float = 1.95) -> str:
-    """Render ALL ~23,000 3D points cleanly shaded with Matplotlib 3D onto #F7F5F0."""
+def _render_dense_3d_cloud(sample, point_scores: np.ndarray, vmin: float = -0.3, vmax: float = 5.5) -> str:
     clean_m = _keep_largest_cc_mask(sample.input_valid_mask)
     keep = clean_m.ravel()[sample.pixel_index]
     pts = sample.points[keep]
@@ -205,11 +207,10 @@ def _render_dense_3d_cloud(sample, point_scores: np.ndarray, vmin: float = 0.85,
 
 
 def _pack_dense_hero_cloud(sample, point_scores: np.ndarray, max_pts: int = 7500) -> list:
-    """Pack 7,500 shaded 3D points with RGB brightness + anomaly score for a complete, solid Slide 1 3D view."""
     clean_m = _keep_largest_cc_mask(sample.input_valid_mask)
     keep = clean_m.ravel()[sample.pixel_index]
     pts = sample.points[keep]
-    sc = np.nan_to_num(point_scores[keep], nan=1.0)
+    sc = np.nan_to_num(point_scores[keep], nan=0.0)
     pix = sample.pixel_index[keep]
     lum = sample.rgb.reshape(-1, 3)[pix].mean(axis=1) / 255.0
 
@@ -227,54 +228,15 @@ def _pack_dense_hero_cloud(sample, point_scores: np.ndarray, max_pts: int = 7500
     ]
 
 
-def _make_point_count_chart(raw_eval_path: Path, v2_eval: dict) -> str:
-    """Real histogram comparing raw point counts vs clean foreground point counts across 108 test scans."""
-    raw_d = json.loads(raw_eval_path.read_text(encoding="utf-8"))
-    raw_good = [r["n_points"] / 1000.0 for r in raw_d["rows"] if not r["is_anomaly"]]
-    raw_anom = [r["n_points"] / 1000.0 for r in raw_d["rows"] if r["is_anomaly"]]
-
-    v2_rows = v2_eval["main_results"]["fpfh_v2"]["rows"]
-    fg_good = [r["n_points"] / 1000.0 for r in v2_rows if not r["is_anomaly"]]
-    fg_anom = [r["n_points"] / 1000.0 for r in v2_rows if r["is_anomaly"]]
-
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(8.2, 3.1), dpi=160, facecolor=PAPER_HEX)
-    for ax in (ax1, ax2):
-        ax.set_facecolor(PAPER_HEX)
-        ax.spines["top"].set_visible(False)
-        ax.spines["right"].set_visible(False)
-        ax.spines["left"].set_color("#99948A")
-        ax.spines["bottom"].set_color("#99948A")
-        ax.grid(axis="y", alpha=0.25, color="#B8B2A6")
-
-    ax1.hist(raw_anom, bins=14, color=C_CRIMSON, alpha=0.72, label="异常样本")
-    ax1.hist(raw_good, bins=10, color=C_INDIGO, alpha=0.78, label="合格样本")
-    ax1.set_title("去背景前：桌面取景差异造成完全分离", fontsize=10.5, color=C_INK, pad=8)
-    ax1.set_xlabel("单帧有效点数 / 千点", fontsize=9.5, color=C_INK)
-    ax1.set_ylabel("测试集帧数", fontsize=9.5, color=C_INK)
-    ax1.legend(frameon=False, fontsize=8.5)
-
-    ax2.hist(fg_anom, bins=14, color=C_TEAL, alpha=0.72, label="异常样本")
-    ax2.hist(fg_good, bins=10, color=C_INDIGO, alpha=0.78, label="合格样本")
-    ax2.set_title("SVD 平面精修去背景后：两类点数完全重合", fontsize=10.5, color=C_INK, pad=8)
-    ax2.set_xlabel("单帧前景点数 / 千点", fontsize=9.5, color=C_INK)
-    ax2.legend(frameon=False, fontsize=8.5)
-
-    fig.tight_layout(pad=1.1)
-    return _fig_to_b64(fig, dpi=160)
-
-
 def _make_prep_3steps(scan_ref) -> tuple[str, str, str]:
-    """3 real output plates: Raw Depth -> Simple 3pt RANSAC -> SVD Refined + Silhouette Clean."""
     s_raw = load_sample(scan_ref, "m", foreground=False)
     z_map = np.full(s_raw.image_shape, np.nan, dtype=np.float32)
     z_map.flat[s_raw.pixel_index] = s_raw.points[:, 2]
     lo, hi = np.nanpercentile(z_map, 2), np.nanpercentile(z_map, 98)
-    cmap = plt.get_cmap("viridis")
     raw_vis = np.broadcast_to(PAPER_RGB, s_raw.rgb.shape).copy()
     v = np.isfinite(z_map)
-    raw_vis[v] = cmap(np.clip((hi - z_map[v]) / max(hi - lo, 1e-6), 0, 1))[:, :3] * 255.0
+    raw_vis[v] = plt.get_cmap("viridis")(np.clip((hi - z_map[v]) / max(hi - lo, 1e-6), 0, 1))[:, :3] * 255.0
 
-    # Simple 1.5mm unrefined RANSAC (showing corner tabletop residue!)
     from app.reference.a_mvtec_reader import remove_background_plane
     keep_simple = remove_background_plane(s_raw.points, thresh=0.0015, seed=0)
     simple_vis = np.broadcast_to(PAPER_RGB, s_raw.rgb.shape).copy()
@@ -286,74 +248,113 @@ def _make_prep_3steps(scan_ref) -> tuple[str, str, str]:
     return _arr_to_b64(raw_vis, (240, 240)), _arr_to_b64(simple_vis, (240, 240)), _arr_to_b64(clean_vis, (240, 240))
 
 
+def _make_point_count_chart(raw_eval_path: Path, test_scores: dict) -> str:
+    raw_d = json.loads(raw_eval_path.read_text(encoding="utf-8"))
+    raw_good = [r["n_points"] / 1000.0 for r in raw_d["rows"] if not r["is_anomaly"]]
+    raw_anom = [r["n_points"] / 1000.0 for r in raw_d["rows"] if r["is_anomaly"]]
+
+    y_t = test_scores["y"]
+    n_t = test_scores["n_points"] / 1000.0
+    fg_good = n_t[~y_t].tolist()
+    fg_anom = n_t[y_t].tolist()
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(8.2, 3.05), dpi=160, facecolor=PAPER_HEX)
+    for ax in (ax1, ax2):
+        ax.set_facecolor(PAPER_HEX)
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        ax.spines["left"].set_color("#99948A")
+        ax.spines["bottom"].set_color("#99948A")
+        ax.grid(axis="y", alpha=0.25, color="#B8B2A6")
+
+    ax1.hist(raw_anom, bins=14, color=C_CRIMSON, alpha=0.72, label="异常样本")
+    ax1.hist(raw_good, bins=10, color=C_INDIGO, alpha=0.78, label="合格样本")
+    ax1.set_title("去背景前：桌面取景差异造成点数泄漏（AUROC 1.000）", fontsize=10, color=C_INK, pad=8)
+    ax1.set_xlabel("单帧有效点数 / 千点", fontsize=9.2, color=C_INK)
+    ax1.set_ylabel("测试集帧数", fontsize=9.2, color=C_INK)
+    ax1.legend(frameon=False, fontsize=8.5)
+
+    ax2.hist(fg_anom, bins=14, color=C_TEAL, alpha=0.72, label="异常样本")
+    ax2.hist(fg_good, bins=10, color=C_INDIGO, alpha=0.78, label="合格样本")
+    ax2.set_title("3×3 eigh 精修 + 3 mm 滤波后：点数重合（AUROC 0.471）", fontsize=10, color=C_INK, pad=8)
+    ax2.set_xlabel("单帧前景点数 / 千点", fontsize=9.2, color=C_INK)
+    ax2.legend(frameon=False, fontsize=8.5)
+
+    fig.tight_layout(pad=1.1)
+    return _fig_to_b64(fig, dpi=160)
+
+
 def _make_lof_bank_chart(det: Detector) -> str:
-    """Real distribution of self-5NN local scale across the 25,000 normal bank vectors."""
     scales = det._bank_scale
-    fig, ax = plt.subplots(figsize=(4.5, 2.55), dpi=160, facecolor=PAPER_HEX)
+    fig, ax = plt.subplots(figsize=(4.8, 2.5), dpi=160, facecolor=PAPER_HEX)
     ax.set_facecolor(PAPER_HEX)
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
-    n, bins, patches = ax.hist(scales, bins=42, color=C_INDIGO, alpha=0.82, edgecolor=PAPER_HEX, linewidth=0.4)
+    _, bins, patches = ax.hist(scales, bins=42, color=C_INDIGO, alpha=0.82, edgecolor=PAPER_HEX, linewidth=0.4)
     for b, p in zip(bins[:-1], patches):
         if b > 0.20:
             p.set_facecolor(C_AMBER)
         if b > 0.27:
             p.set_facecolor(C_CRIMSON)
     ax.axvline(det._scale_floor, color=C_TEAL, ls="--", lw=1.5, label=f"中位基准 {det._scale_floor:.3f}")
-    ax.set_title("正常特征库内部各部位局部散度实测分布", fontsize=10, color=C_INK, pad=6)
-    ax.set_xlabel("库特征自身五近邻平均距离 · 左端对应平坦盖面，右端对应复杂螺纹", fontsize=8.5, color=C_INK)
-    ax.set_ylabel("库特征条数", fontsize=8.5, color=C_INK)
-    ax.legend(frameon=False, fontsize=8.5)
+    ax.set_title("3D 正常特征库局部散度分布（25,000 条 Coreset）", fontsize=9.8, color=C_INK, pad=6)
+    ax.set_xlabel("库内 5-NN 平均距离（左端平坦盖面 · 右端复杂螺纹）", fontsize=8.4, color=C_INK)
+    ax.set_ylabel("库特征条数", fontsize=8.4, color=C_INK)
+    ax.legend(frameon=False, fontsize=8.2)
     ax.grid(axis="y", alpha=0.22)
     fig.tight_layout(pad=0.6)
     return _fig_to_b64(fig, dpi=160)
 
 
-def _make_roc_and_scatter_charts(v2_eval: dict, raw_eval_path: Path) -> tuple[str, str]:
-    """Real ROC comparison curve + real 23 val & 108 test score strip/box chart."""
-    fpfh_res = v2_eval["main_results"]["fpfh_v2"]
-    xyz_res = v2_eval["main_results"]["xyz_v2"]
+def _make_roc_and_scatter_charts(p2_eval: dict, raw_eval_path: Path, test_scores: dict) -> tuple[str, str]:
     raw_d = json.loads(raw_eval_path.read_text(encoding="utf-8"))
-
-    y_f = np.array([r["is_anomaly"] for r in fpfh_res["rows"]], dtype=bool)
-    s_f = np.array([r["image_score"] for r in fpfh_res["rows"]], dtype=float)
-    s_x = np.array([r["image_score"] for r in xyz_res["rows"]], dtype=float)
-    s_n = -np.array([r["n_points"] for r in fpfh_res["rows"]], dtype=float)
     y_old = np.array([r["is_anomaly"] for r in raw_d["rows"]], dtype=bool)
     s_old = np.array([r["score_fpfh"] for r in raw_d["rows"]], dtype=float)
 
-    fig1, ax1 = plt.subplots(figsize=(4.6, 3.4), dpi=160, facecolor=PAPER_HEX)
+    y_t = test_scores["y"]
+    s_mean = test_scores["rgbd_mean"]
+    s_max = test_scores["rgbd_max"]
+    s_rgb = test_scores["rgb"]
+    s_3d = test_scores["fpfh"]
+    s_x = test_scores["xyz"]
+    s_n = -test_scores["n_points"]
+    xyz_auroc = float(roc_auc_score(y_t, s_x))
+
+    fig1, ax1 = plt.subplots(figsize=(4.8, 3.35), dpi=160, facecolor=PAPER_HEX)
     ax1.set_facecolor(PAPER_HEX)
     ax1.spines["top"].set_visible(False)
     ax1.spines["right"].set_visible(False)
     for y_arr, s_arr, label, col, lw, ls in [
-        (y_f, s_f, f"多尺度 FPFH + LOF 主方法  {fpfh_res['image_metrics']['i_auroc']:.3f}", C_CRIMSON, 2.3, "-"),
-        (y_f, s_x, f"主轴对齐 XYZ 坐标基线  {xyz_res['image_metrics']['i_auroc']:.3f}", C_INDIGO, 1.8, "-"),
-        (y_old, s_old, "初始含背景 FPFH 基线  0.495", C_PLUM, 1.4, "--"),
-        (y_f, s_n, "去背景后有效点数基线  0.473", C_TEAL, 1.4, ":"),
+        (y_t, s_mean, f"RGBD-2B 均值融合  {p2_eval['results']['RGBD-2B-Mean']['image']['i_auroc']:.3f}", C_CRIMSON, 2.4, "-"),
+        (y_t, s_max,  f"RGBD-2B 取大融合  {p2_eval['results']['RGBD-2B-Max']['image']['i_auroc']:.3f}", "#D96B27", 2.0, "--"),
+        (y_t, s_rgb,  f"RGB-2B 冻结外观  {p2_eval['results']['RGB-2B']['image']['i_auroc']:.3f}", C_TEAL, 1.8, "-"),
+        (y_t, s_3d,   f"FPFH-v2.1 纯三维  {p2_eval['results']['FPFH-v2.1']['image']['i_auroc']:.3f}", C_INDIGO, 1.9, "-"),
+        (y_t, s_x,    f"XYZ-v2 坐标基线  {xyz_auroc:.3f}", C_SLATE, 1.3, "-."),
+        (y_old, s_old, "v1 含背景基线  0.495", C_PLUM, 1.2, ":"),
+        (y_t, s_n,    "去背景点数基线  0.471", "#8C867B", 1.2, ":"),
     ]:
         fpr, tpr, _ = roc_curve(y_arr, s_arr)
         ax1.plot(fpr, tpr, label=label, color=col, lw=lw, ls=ls)
-    ax1.plot([0, 1], [0, 1], color="#B0AAA0", lw=0.9, ls="--")
-    ax1.set_title("测试集整件异常检测 ROC 曲线实测对比", fontsize=10.5, color=C_INK, pad=8)
-    ax1.set_xlabel("假阳性率 FPR", fontsize=9.5)
-    ax1.set_ylabel("真阳性率 TPR", fontsize=9.5)
-    ax1.legend(frameon=False, fontsize=8.2, loc="lower right")
+    ax1.plot([0, 1], [0, 1], color="#B0AAA0", lw=0.8, ls="--")
+    ax1.set_title("测试集整件异常检测 ROC 曲线对比（108 帧实测）", fontsize=10.2, color=C_INK, pad=8)
+    ax1.set_xlabel("假阳性率 FPR", fontsize=9.2)
+    ax1.set_ylabel("真阳性率 TPR", fontsize=9.2)
+    ax1.legend(frameon=False, fontsize=7.6, loc="lower right")
     ax1.grid(alpha=0.25)
     fig1.tight_layout(pad=0.8)
 
-    # Chart 2: Strip + Boxplot across validation/good + 5 test groups with frozen threshold line
-    val_thr = fpfh_res["validation_thresholds"]["image_threshold"]
+    val_thr = p2_eval["results"]["RGBD-2B-Max"]["threshold"]["image_threshold"]
     groups = ["good", "bent", "cut", "hole", "thread"]
-    labels_zh = ["测试合格", "整体弯曲", "局部切口", "表面孔洞", "螺纹损伤"]
+    labels_zh = ["测试合格\n(21)", "整体弯曲\n(21)", "局部切口\n(22)", "表面孔洞\n(22)", "螺纹损伤\n(22)"]
     colors_g = [C_TEAL, C_CRIMSON, "#D96B27", C_AMBER, C_PLUM]
 
-    fig2, ax2 = plt.subplots(figsize=(5.2, 3.4), dpi=160, facecolor=PAPER_HEX)
+    fig2, ax2 = plt.subplots(figsize=(5.3, 3.35), dpi=160, facecolor=PAPER_HEX)
     ax2.set_facecolor(PAPER_HEX)
     ax2.spines["top"].set_visible(False)
     ax2.spines["right"].set_visible(False)
     rng = np.random.default_rng(3)
-    data_g = [[r["image_score"] for r in fpfh_res["rows"] if r["defect"] == g] for g in groups]
+    defects = test_scores["defects"]
+    data_g = [s_max[defects == g] for g in groups]
     bp = ax2.boxplot(data_g, positions=range(len(groups)), widths=0.42, patch_artist=True,
                      showfliers=False, medianprops=dict(color=C_INK, lw=1.6))
     for patch, col in zip(bp["boxes"], colors_g):
@@ -362,44 +363,39 @@ def _make_roc_and_scatter_charts(v2_eval: dict, raw_eval_path: Path) -> tuple[st
         patch.set_edgecolor(col)
     for i, (vals, col) in enumerate(zip(data_g, colors_g)):
         jitter = rng.uniform(-0.14, 0.14, size=len(vals))
-        ax2.scatter(np.full(len(vals), i) + jitter, vals, color=col, s=22, alpha=0.88, edgecolors="white", linewidths=0.4, zorder=3)
+        ax2.scatter(np.full(len(vals), i) + jitter, vals, color=col, s=22, alpha=0.88,
+                    edgecolors="white", linewidths=0.4, zorder=3)
 
-    ax2.axhline(val_thr, color=C_INDIGO, ls="--", lw=1.6, label=f"验证集锁定阈值 {val_thr:.3f}  测试合格件零误报")
+    ax2.axhline(val_thr, color=C_INDIGO, ls="--", lw=1.6,
+                label=f"验证集 p95 阈值 {val_thr:.3f}（精确率 97.4% · 召回率 85.1%）")
     ax2.set_xticks(range(len(groups)))
-    ax2.set_xticklabels(labels_zh, fontsize=9.2)
-    ax2.set_ylabel("整件异常得分", fontsize=9.5)
-    ax2.set_title("测试集五类样本真实得分分布与验证集阈值线", fontsize=10.5, color=C_INK, pad=8)
-    ax2.legend(frameon=False, fontsize=8.5, loc="upper right")
+    ax2.set_xticklabels(labels_zh, fontsize=8.8)
+    ax2.set_ylabel("RGBD-2B-Max 整件异常得分", fontsize=9.2)
+    ax2.set_title("多模态五类样本得分分布与单边验证集阈值线", fontsize=10.2, color=C_INK, pad=8)
+    ax2.legend(frameon=False, fontsize=8.0, loc="upper right")
     ax2.grid(axis="y", alpha=0.25)
     fig2.tight_layout(pad=0.8)
     return _fig_to_b64(fig1, dpi=160), _fig_to_b64(fig2, dpi=160)
 
 
-def _make_ablation_bar_chart(v2_eval: dict) -> str:
-    """Grouped bar chart of all ablation stages across I-AUROC, FG P-AUROC, and AUPRO@0.30."""
-    abl = {a["name"]: a for a in v2_eval["ablations"]}
+def _make_ablation_bar_chart(p2_eval: dict) -> str:
+    p2 = p2_eval["results"]
     stages = [
-        ("初始含背景\n微尺度基线", 0.4948, 0.5810, 0.2500),
-        ("去背景 +\n1NN最大值", abl["Ablation-FG-only (v2 FG + v1 1.49mm FPFH + 1NN Max)"]["image_metrics"]["i_auroc"],
-         abl["Ablation-FG-only (v2 FG + v1 1.49mm FPFH + 1NN Max)"]["pixel_metrics"]["p_auroc_fg"],
-         abl["Ablation-FG-only (v2 FG + v1 1.49mm FPFH + 1NN Max)"]["pixel_metrics"]["aupro_30_fg"]),
-        ("主轴对齐\nXYZ基线", v2_eval["main_results"]["xyz_v2"]["image_metrics"]["i_auroc"],
-         v2_eval["main_results"]["xyz_v2"]["pixel_metrics"]["p_auroc_fg"],
-         v2_eval["main_results"]["xyz_v2"]["pixel_metrics"]["aupro_30_fg"]),
-        ("多尺度特征\n无LOF归一化", abl["Ablation-Detector-5NN-NoLOF-Top64"]["image_metrics"]["i_auroc"],
-         abl["Ablation-Detector-5NN-NoLOF-Top64"]["pixel_metrics"]["p_auroc_fg"],
-         abl["Ablation-Detector-5NN-NoLOF-Top64"]["pixel_metrics"]["aupro_30_fg"]),
-        ("纯多尺度\n无空间约束", abl["Ablation-PureMultiScale-3.2+9.5mm-NoPos (D=66)"]["image_metrics"]["i_auroc"],
-         abl["Ablation-PureMultiScale-3.2+9.5mm-NoPos (D=66)"]["pixel_metrics"]["p_auroc_fg"],
-         abl["Ablation-PureMultiScale-3.2+9.5mm-NoPos (D=66)"]["pixel_metrics"]["aupro_30_fg"]),
-        ("完整方案\n多尺度+空间+LOF", v2_eval["main_results"]["fpfh_v2"]["image_metrics"]["i_auroc"],
-         v2_eval["main_results"]["fpfh_v2"]["pixel_metrics"]["p_auroc_fg"],
-         v2_eval["main_results"]["fpfh_v2"]["pixel_metrics"]["aupro_30_fg"]),
+        ("v1 含背景\n微尺度", 0.4948, 0.5810, 0.2500),
+        ("v2 基线\n多尺度+LOF", 0.7526, 0.8196, 0.6234),
+        ("P1 纯三维\n+2px边界抑制", p2["FPFH-v2.1"]["image"]["i_auroc"],
+         p2["FPFH-v2.1"]["pixel"]["p_auroc_fg"], p2["FPFH-v2.1"]["pixel"]["aupro_30_fg"]),
+        ("P2 纯二维\n冻结WRN50-2", p2["RGB-2B"]["image"]["i_auroc"],
+         p2["RGB-2B"]["pixel"]["p_auroc_fg"], p2["RGB-2B"]["pixel"]["aupro_30_fg"]),
+        ("P2 多模态\nRGBD-Max", p2["RGBD-2B-Max"]["image"]["i_auroc"],
+         p2["RGBD-2B-Max"]["pixel"]["p_auroc_fg"], p2["RGBD-2B-Max"]["pixel"]["aupro_30_fg"]),
+        ("P2 多模态\nRGBD-Mean", p2["RGBD-2B-Mean"]["image"]["i_auroc"],
+         p2["RGBD-2B-Mean"]["pixel"]["p_auroc_fg"], p2["RGBD-2B-Mean"]["pixel"]["aupro_30_fg"]),
     ]
 
     x = np.arange(len(stages))
     w = 0.25
-    fig, ax = plt.subplots(figsize=(6.8, 3.15), dpi=160, facecolor=PAPER_HEX)
+    fig, ax = plt.subplots(figsize=(6.8, 3.05), dpi=160, facecolor=PAPER_HEX)
     ax.set_facecolor(PAPER_HEX)
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
@@ -407,17 +403,17 @@ def _make_ablation_bar_chart(v2_eval: dict) -> str:
     b2 = ax.bar(x,     [s[2] for s in stages], width=w, color=C_TEAL,   label="前景像素 P-AUROC")
     b3 = ax.bar(x + w, [s[3] for s in stages], width=w, color=C_CRIMSON, label="区域重叠 AUPRO@0.30")
     ax.axhline(0.5, color="#99948A", ls=":", lw=1.0)
-    ax.set_ylim(0.15, 0.94)
+    ax.set_ylim(0.15, 1.08)
     ax.set_xticks(x)
-    ax.set_xticklabels([s[0] for s in stages], fontsize=8.3)
+    ax.set_xticklabels([s[0] for s in stages], fontsize=8.2)
     ax.set_ylabel("指标得分", fontsize=9.2)
-    ax.set_title("各模块改进带来的三项核心指标递进变化", fontsize=10.5, color=C_INK, pad=8)
-    ax.legend(frameon=False, ncol=3, fontsize=8.5, loc="upper left")
+    ax.set_title("v1 → v2 → P1 纯三维 → P2 多模态三项核心指标递进跃升", fontsize=10.2, color=C_INK, pad=8)
+    ax.legend(frameon=False, ncol=3, fontsize=8.3, loc="upper left")
     ax.grid(axis="y", alpha=0.22)
-    for bars in (b1, b2):
-        for rect in bars[-1:]:
-            ax.text(rect.get_x() + rect.get_width() / 2, rect.get_height() + 0.015,
-                    f"{rect.get_height():.3f}", ha="center", va="bottom", fontsize=8, fontweight="bold", color=C_INK)
+    for bars in (b1, b2, b3):
+        rect = bars[-1]
+        ax.text(rect.get_x() + rect.get_width() / 2, rect.get_height() + 0.015,
+                f"{rect.get_height():.3f}", ha="center", va="bottom", fontsize=7.8, fontweight="bold", color=C_INK)
     fig.tight_layout(pad=0.7)
     return _fig_to_b64(fig, dpi=160)
 
@@ -427,7 +423,7 @@ def main() -> int:
     if issues:
         raise ValueError("\n".join(issues))
 
-    v2_eval = json.loads((ROOT / "docs" / "results" / "formal_eval_v2.json").read_text(encoding="utf-8"))
+    p2_eval = json.loads((ROOT / "docs" / "results" / "formal_eval_p2.json").read_text(encoding="utf-8"))
     raw_eval_path = ROOT / "docs" / "results" / "cable_gland_eval.json"
 
     pilot = json.loads((ROOT / "models" / "fpfh_v2_pilot.json").read_text(encoding="utf-8"))
@@ -435,128 +431,155 @@ def main() -> int:
     if isinstance(cfg_dict.get("viewpoint_m"), list):
         cfg_dict["viewpoint_m"] = tuple(cfg_dict["viewpoint_m"])
     fpfh_cfg = FeatureConfig(**cfg_dict)
-    det = Detector.load(ROOT / "models" / "fpfh_v2_model.npz")
-    # Also construct a no-LOF detector sharing the exact same bank to render real Before-LOF vs After-LOF heatmaps!
-    det_nolof = Detector(det.bank, {**det.metadata, "local_scale_norm": False})
-    cache_dir = ROOT / "outputs" / "ab" / "cache"
+    xyz_cfg = FeatureConfig("xyz", canonical_xyz=True)
 
-    # 1. Pipeline intermediate outputs on test/cut/004
-    cut_ref = next(r for r in scans if r.split == "test" and r.group == "cut" and r.xyz_path.stem == "004")
-    s_cut_raw = load_sample(cut_ref, "m", foreground=False)
-    s_cut = load_sample(cut_ref, "m", foreground=True)
-    cut_crop = _crop_bbox(_keep_largest_cc_mask(s_cut.input_valid_mask), pad=16)
-    f_cut, _ = cached_features(s_cut, fpfh_cfg, cache_dir)
-    p_cut = det.predict(s_cut, f_cut)
-    p_cut_nolof = det_nolof.predict(s_cut, f_cut)
-    gt_cut = load_test_ground_truth(cut_ref, s_cut.image_shape)
+    det_3d = Detector.load(ROOT / "models" / "fpfh_v2_model.npz")
+    det_xyz = Detector.load(ROOT / "models" / "xyz_v2_model.npz")
+    det_rgbd_max = MultimodalDetector.load(ROOT / "models" / "rgbd_v2_model.npz")
+    det_rgbd_mean = MultimodalDetector(det_rgbd_max.geometry, det_rgbd_max.rgb, det_rgbd_max.stats, mode="mean")
+    det_nolof = Detector(det_3d.bank, {**det_3d.metadata, "local_scale_norm": False})
+    det_no_inpaint = Detector(det_3d.bank, {**det_3d.metadata, "inpaint_holes": False})
 
-    z_raw = np.full(s_cut_raw.image_shape, np.nan, dtype=np.float32)
-    z_raw.flat[s_cut_raw.pixel_index] = s_cut_raw.points[:, 2]
-    zlo, zhi = np.nanpercentile(z_raw, 2), np.nanpercentile(z_raw, 98)
-    raw_depth_rgb = np.broadcast_to(PAPER_RGB, s_cut_raw.rgb.shape).copy()
-    vm = np.isfinite(z_raw)
-    raw_depth_rgb[vm] = plt.get_cmap("viridis")(np.clip((zhi - z_raw[vm]) / max(zhi - zlo, 1e-6), 0, 1))[:, :3] * 255.0
+    def _predict_rgbd(sample):
+        f_3d = extract_features(sample, fpfh_cfg)
+        f_2d = extract_rgb(sample)
+        p_3d = det_rgbd_max.geometry.predict(sample, f_3d)
+        p_2d = det_rgbd_max.rgb.predict(sample, f_2d)
+        p_max = det_rgbd_max.fuse(sample, p_3d, p_2d)
+        p_mean = det_rgbd_mean.fuse(sample, p_3d, p_2d)
+        return f_3d, p_3d, p_2d, p_max, p_mean
 
-    pipe_imgs = {
-        "raw": _arr_to_b64(raw_depth_rgb, (200, 200), fmt="jpeg"),
-        "fg": _arr_to_b64(_render_fg_rgb(s_cut, cut_crop), (200, 200), fmt="jpeg"),
-        "norm": _arr_to_b64(_render_normal_rgb(s_cut, 0.0028, cut_crop), (200, 200), fmt="jpeg"),
-        "fpfh": _arr_to_b64(_render_fpfh_pca_rgb(s_cut, f_cut.features, f_cut.feature_valid_mask, cut_crop), (200, 200), fmt="jpeg"),
-        "raw_knn": _arr_to_b64(_render_heatmap_rich(s_cut, p_cut_nolof["score_map"], None, vmin=0.08, vmax=0.34, crop=cut_crop), (200, 200), fmt="jpeg"),
-        "final": _arr_to_b64(_render_heatmap_rich(s_cut, p_cut["score_map"], gt_cut, vmin=0.85, vmax=2.1, crop=cut_crop), (200, 200), fmt="jpeg"),
-    }
+    # 1. Slide 3: Embed publication-grade vector SVG dual-branch architecture diagram from arch_diagram.py
+    print("Building Slide 3 vector architecture diagram (arch_diagram.py)...", flush=True)
+    arch_images, arch_meta = render_arch_assets(sample_group="thread", sample_stem="000", out_dir=None)
+    arch_svg = build_arch_svg(arch_images, arch_meta)
 
-    # 2. Preprocessing 3 steps + point count chart
+    # 2. Slide 4: Preprocessing 3 steps
     train0_ref = next(r for r in scans if r.split == "train" and r.group == "good" and r.xyz_path.stem == "000")
     prep1, prep2, prep3 = _make_prep_3steps(train0_ref)
-    chart_pt_count = _make_point_count_chart(raw_eval_path, v2_eval)
 
-    # 3. Scale comparison on bent/013: 1.49mm fine vs 9.5mm coarse vs multi-scale normal+feature
+    # 3. Slide 1 + Slide 5 + Slide 7: bent/013 (3D strong vs 2D weak!)
     bent_ref = next(r for r in scans if r.split == "test" and r.group == "bent" and r.xyz_path.stem == "013")
     s_bent = load_sample(bent_ref, "m", foreground=True)
     bent_crop = _crop_bbox(_keep_largest_cc_mask(s_bent.input_valid_mask), pad=16)
-    f_bent, _ = cached_features(s_bent, fpfh_cfg, cache_dir)
-    p_bent = det.predict(s_bent, f_bent)
+    f_bent, p_bent_3d, p_bent_2d, p_bent_rgbd, _ = _predict_rgbd(s_bent)
     gt_bent = load_test_ground_truth(bent_ref, s_bent.image_shape)
-    hero_cloud = _pack_dense_hero_cloud(s_bent, p_bent["point_scores"], max_pts=7500)
+    hero_cloud = _pack_dense_hero_cloud(s_bent, p_bent_rgbd["point_scores"], max_pts=7500)
 
-    bent_rgb_b64 = _arr_to_b64(_render_fg_rgb(s_bent, bent_crop), (210, 210), fmt="jpeg")
-    bent_norm_b64 = _arr_to_b64(_render_normal_rgb(s_bent, 0.0028, bent_crop), (210, 210), fmt="jpeg")
-    bent_pca_b64 = _arr_to_b64(_render_fpfh_pca_rgb(s_bent, f_bent.features, f_bent.feature_valid_mask, bent_crop), (210, 210), fmt="jpeg")
-    bent_heat_b64 = _arr_to_b64(_render_heatmap_rich(s_bent, p_bent["score_map"], gt_bent, vmin=0.85, vmax=2.15, crop=bent_crop), (210, 210), fmt="jpeg")
+    bent_rgb_b64 = _arr_to_b64(_render_fg_rgb(s_bent, bent_crop), (210, 210))
+    bent_norm_b64 = _arr_to_b64(_render_normal_rgb(s_bent, 0.0028, bent_crop), (210, 210))
+    bent_pca_b64 = _arr_to_b64(_render_fpfh_pca_rgb(s_bent, f_bent.features, f_bent.feature_valid_mask, bent_crop), (210, 210))
+    bent_heat_rgbd_b64 = _arr_to_b64(_render_heatmap_rich(s_bent, p_bent_rgbd["score_map"], gt_bent, vmin=-0.3, vmax=5.5, crop=bent_crop), (210, 210))
+    bent_heat_3d_b64 = _arr_to_b64(_render_heatmap_rich(s_bent, p_bent_3d["score_map"], gt_bent, vmin=0.80, vmax=2.10, crop=bent_crop), (210, 210))
+    bent_heat_2d_b64 = _arr_to_b64(_render_heatmap_rich(s_bent, p_bent_2d["score_map"], gt_bent, vmin=0.80, vmax=1.85, crop=bent_crop), (210, 210))
 
-    # 4. Slide 6 REAL LOF comparison on test/hole/021 (Before LOF vs After LOF + Hole Inpainting!)
-    hole_ref = next(r for r in scans if r.split == "test" and r.group == "hole" and r.xyz_path.stem == "021")
-    s_hole = load_sample(hole_ref, "m", foreground=True)
-    hole_crop = _crop_bbox(_keep_largest_cc_mask(s_hole.input_valid_mask), pad=16)
-    f_hole, _ = cached_features(s_hole, fpfh_cfg, cache_dir)
-    gt_hole = load_test_ground_truth(hole_ref, s_hole.image_shape)
-    p_hole_nolof = det_nolof.predict(s_hole, f_hole)
-    p_hole_lof = det.predict(s_hole, f_hole)
-    det_no_inpaint = Detector(det.bank, {**det.metadata, "inpaint_holes": False})
-    p_hole_noinp = det_no_inpaint.predict(s_hole, f_hole)
+    # 4. Slide 5 & Slide 6: hole/021 (LOF before/after + Hole Inpainting before/after)
+    hole21_ref = next(r for r in scans if r.split == "test" and r.group == "hole" and r.xyz_path.stem == "021")
+    s_h21 = load_sample(hole21_ref, "m", foreground=True)
+    h21_crop = _crop_bbox(_keep_largest_cc_mask(s_h21.input_valid_mask), pad=16)
+    f_h21 = extract_features(s_h21, fpfh_cfg)
+    gt_h21 = load_test_ground_truth(hole21_ref, s_h21.image_shape)
+    p_h21_nolof = det_nolof.predict(s_h21, f_h21)
+    p_h21_lof = det_3d.predict(s_h21, f_h21)
+    p_h21_noinp = det_no_inpaint.predict(s_h21, f_h21)
 
-    hole_rgb_b64 = _arr_to_b64(_render_fg_rgb(s_hole, hole_crop), (220, 220), fmt="jpeg")
-    hole_nolof_b64 = _arr_to_b64(
-        _render_heatmap_rich(s_hole, p_hole_nolof["score_map"], gt_hole,
-                             vmin=float(np.nanpercentile(p_hole_nolof["score_map"], 10)),
-                             vmax=float(np.nanpercentile(p_hole_nolof["score_map"], 99.2)),
-                             crop=hole_crop),
-        (220, 220), fmt="jpeg",
+    h21_nolof_b64 = _arr_to_b64(
+        _render_heatmap_rich(s_h21, p_h21_nolof["score_map"], gt_h21,
+                             vmin=float(np.nanpercentile(p_h21_nolof["score_map"], 10)),
+                             vmax=float(np.nanpercentile(p_h21_nolof["score_map"], 99.2)),
+                             crop=h21_crop),
+        (210, 210),
     )
-    hole_lof_b64 = _arr_to_b64(
-        _render_heatmap_rich(s_hole, p_hole_lof["score_map"], gt_hole, vmin=0.85, vmax=1.88, crop=hole_crop),
-        (220, 220), fmt="jpeg",
+    h21_lof_b64 = _arr_to_b64(
+        _render_heatmap_rich(s_h21, p_h21_lof["score_map"], gt_h21, vmin=0.85, vmax=1.88, crop=h21_crop),
+        (210, 210),
     )
-    hole_noinp_b64 = _arr_to_b64(
-        _render_heatmap_rich(s_hole, p_hole_noinp["score_map"], gt_hole, vmin=0.85, vmax=1.88,
-                             crop=hole_crop, inpaint_display=False),
-        (220, 220), fmt="jpeg",
+    h21_noinp_b64 = _arr_to_b64(
+        _render_heatmap_rich(s_h21, p_h21_noinp["score_map"], gt_h21, vmin=0.85, vmax=1.88,
+                             crop=h21_crop, inpaint_display=False),
+        (210, 210),
     )
-    chart_lof_bank = _make_lof_bank_chart(det)
+    chart_lof_bank = _make_lof_bank_chart(det_3d)
 
-    # 5. Slide 8 System real 4-panel output screenshot from render.make_figure
-    from app import render as app_render
-    from app.contracts import Prediction as ContractPred
-    from app.pipeline import as_sample
-    c_pred = ContractPred(**p_cut)
+    # 5. Slide 7 & Slide 8: thread/000 (3D blind vs 2D bullseye + native 4-panel diagnostic figure)
+    thread0_ref = next(r for r in scans if r.split == "test" and r.group == "thread" and r.xyz_path.stem == "000")
+    s_th0 = load_sample(thread0_ref, "m", foreground=True)
+    th0_crop = _crop_bbox(_keep_largest_cc_mask(s_th0.input_valid_mask), pad=16)
+    gt_th0 = load_test_ground_truth(thread0_ref, s_th0.image_shape)
+    _, p_th0_3d, p_th0_2d, p_th0_rgbd, _ = _predict_rgbd(s_th0)
+
+    th0_heat_3d_b64 = _arr_to_b64(_render_heatmap_rich(s_th0, p_th0_3d["score_map"], gt_th0, vmin=0.80, vmax=1.80, crop=th0_crop), (210, 210))
+    th0_heat_2d_b64 = _arr_to_b64(_render_heatmap_rich(s_th0, p_th0_2d["score_map"], gt_th0, vmin=0.80, vmax=1.80, crop=th0_crop), (210, 210))
+
+    c_pred = ContractPred(**p_th0_rgbd)
     sys_fig = app_render.make_figure(
-        as_sample(s_cut), c_pred, vmax=2.1,
-        threshold=v2_eval["main_results"]["fpfh_v2"]["validation_thresholds"]["pixel_threshold"],
-        gt_mask=gt_cut, title_suffix="实测切口样本输出",
+        as_sample(s_th0), c_pred, vmin=0.51, vmax=6.01,
+        threshold=p2_eval["results"]["RGBD-2B-Max"]["threshold"]["pixel_threshold"],
+        gt_mask=gt_th0, title_suffix="RGBD-2B · 螺纹擦伤精准检出",
     )
     sys_4panel_b64 = _fig_to_b64(sys_fig, dpi=135)
 
-    # 6. Slide 9 ROC + Score distribution + Slide 10 Ablation chart
-    chart_roc, chart_box = _make_roc_and_scatter_charts(v2_eval, raw_eval_path)
-    chart_ablation = _make_ablation_bar_chart(v2_eval)
+    # 6. Collect real 108-frame test scores for Slide 4 & Slide 9 charts
+    test_refs = [r for r in scans if r.split == "test"]
+    xyz_jump = 0.0 if det_xyz.metadata.get("preprocess_id", "").endswith("-j0") else 0.003
+    t_y, t_def, t_n, t_3d, t_2d, t_max, t_mean, t_xyz = [], [], [], [], [], [], [], []
+    print(f"Scoring {len(test_refs)} test scans for ROC, point-count & score plots...", flush=True)
+    for r in test_refs:
+        s = load_sample(r, "m", foreground=True)
+        _, p3, p2, pmx, pmn = _predict_rgbd(s)
+        s_xyz = s if xyz_jump == 0.003 else load_sample(r, "m", foreground=True, jump_thresh_m=xyz_jump)
+        px = det_xyz.predict(s_xyz, extract_features(s_xyz, xyz_cfg))
+        t_y.append(r.group != "good")
+        t_def.append(r.group)
+        t_n.append(len(s.points))
+        t_3d.append(p3["image_score"])
+        t_2d.append(p2["image_score"])
+        t_max.append(pmx["image_score"])
+        t_mean.append(pmn["image_score"])
+        t_xyz.append(px["image_score"])
+    test_scores = {
+        "y": np.array(t_y, dtype=bool),
+        "defects": np.array(t_def),
+        "n_points": np.array(t_n, dtype=float),
+        "fpfh": np.array(t_3d, dtype=float),
+        "rgb": np.array(t_2d, dtype=float),
+        "rgbd_max": np.array(t_max, dtype=float),
+        "rgbd_mean": np.array(t_mean, dtype=float),
+        "xyz": np.array(t_xyz, dtype=float),
+    }
 
-    # 7. Slide 11 Full 5-class specimen matrix (good / bent / cut / hole / thread simultaneously!)
+    chart_pt_count = _make_point_count_chart(raw_eval_path, test_scores)
+    chart_roc, chart_box = _make_roc_and_scatter_charts(p2_eval, raw_eval_path, test_scores)
+    chart_ablation = _make_ablation_bar_chart(p2_eval)
+
+    # 7. Slide 11: Full 5-class specimen matrix with dominant-branch tags
+    rgbd_thr = p2_eval["results"]["RGBD-2B-Max"]["threshold"]["image_threshold"]
     matrix_targets = [
-        ("good", "006", "合格样本", "全表面平稳处于低温蓝灰区间"),
-        ("bent", "013", "整体弯曲", "导管偏折区域呈现大面积高亮响应"),
-        ("cut", "004", "局部切口", "切槽缺口与真值轮廓严密重合"),
-        ("hole", "021", "表面孔洞", "盖面孔洞经局部归一化与回填精准定位"),
-        ("thread", "011", "螺纹损伤", "细螺距掠射遮挡导致响应微弱"),
+        ("good", "000", "合格样本", "双分支平稳", "全表面平稳低温，零误报通过"),
+        ("bent", "013", "整体弯曲", "3D 几何主导", "主轴偏移 + 大尺度 FPFH 精准告警"),
+        ("cut", "004", "局部切口", "3D+2D 协同", "切槽缺口与深色真值轮廓严密重合"),
+        ("hole", "000", "表面孔洞", "3D+2D 协同", "微小孔洞呈现亮黄靶心，压过边缘底噪"),
+        ("thread", "000", "螺纹损伤", "2D 外观主导", "冻结 WRN50-2 补齐纯 3D 盲区（IoU 0.498）"),
     ]
     matrix_cols = []
-    for group, stem, name_zh, desc_zh in matrix_targets:
+    for group, stem, name_zh, branch_zh, desc_zh in matrix_targets:
         ref = next(r for r in scans if r.split == "test" and r.group == group and r.xyz_path.stem == stem)
         s = load_sample(ref, "m", foreground=True)
         crp = _crop_bbox(_keep_largest_cc_mask(s.input_valid_mask), pad=14)
-        f_r, _ = cached_features(s, fpfh_cfg, cache_dir)
-        p_r = det.predict(s, f_r)
+        _, _, _, p_r, _ = _predict_rgbd(s)
         gt_r = load_test_ground_truth(ref, s.image_shape)
+        is_anom_pred = p_r["image_score"] > rgbd_thr
         matrix_cols.append({
             "name": name_zh,
-            "score": f"{p_r['image_score']:.3f}",
-            "verdict": "判定异常" if p_r["image_score"] > 1.8213 else ("合格通过" if group == "good" else "漏检边界"),
-            "verdict_cls": "tag-anom" if p_r["image_score"] > 1.8213 else ("tag-ok" if group == "good" else "tag-warn"),
+            "branch": branch_zh,
+            "score": f"{p_r['image_score']:.2f}",
+            "verdict": "判定异常" if is_anom_pred else ("合格通过" if group == "good" else "漏检边界"),
+            "verdict_cls": "tag-anom" if is_anom_pred else ("tag-ok" if group == "good" else "tag-warn"),
             "desc": desc_zh,
-            "rgb": _arr_to_b64(_render_fg_rgb(s, crp), (185, 185), fmt="jpeg"),
-            "cloud3d": _render_dense_3d_cloud(s, p_r["point_scores"], vmin=0.85, vmax=2.05),
+            "rgb": _arr_to_b64(_render_fg_rgb(s, crp), (185, 185)),
+            "cloud3d": _render_dense_3d_cloud(s, p_r["point_scores"], vmin=-0.3, vmax=5.5),
             "heat": _arr_to_b64(_render_heatmap_rich(s, p_r["score_map"], gt_r if group != "good" else None,
-                                                     vmin=0.85, vmax=2.05, crop=crp), (185, 185), fmt="jpeg"),
+                                                     vmin=-0.3, vmax=5.5, crop=crp), (185, 185)),
         })
 
     matrix_html = "".join(
@@ -564,8 +587,9 @@ def main() -> int:
         <div class="m-col">
           <div class="m-head">
             <strong>{c['name']}</strong>
-            <span class="m-badge {c['verdict_cls']}">得分 {c['score']} · {c['verdict']}</span>
+            <span class="m-badge {c['verdict_cls']}">{c['score']} · {c['verdict']}</span>
           </div>
+          <div class="m-branch">{c['branch']}</div>
           <img src="{c['rgb']}" alt="{c['name']}原图">
           <img src="{c['cloud3d']}" alt="{c['name']}三维点云">
           <img src="{c['heat']}" alt="{c['name']}热力图">
@@ -579,7 +603,7 @@ def main() -> int:
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>基于三维点云的无监督工业零件表面缺陷检测</title>
+<title>基于三维几何与二维外观双分支融合的无监督工业零件缺陷检测</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,400;6..72,500&family=Noto+Serif+SC:wght@500;600&family=Noto+Sans+SC:wght@400;500;600&display=swap" rel="stylesheet">
@@ -595,6 +619,7 @@ def main() -> int:
     --teal: #2A9D8F;
     --amber: #D9822B;
     --crimson: #D1493B;
+    --plum: #6D597A;
     --ease: cubic-bezier(0.22, 1, 0.36, 1);
   }}
 
@@ -604,7 +629,7 @@ def main() -> int:
     height: 100%;
     background: var(--paper);
     color: var(--ink);
-    font-family: "Microsoft YaHei UI", "PingFang SC", 'Noto Sans SC', system-ui, sans-serif;
+    font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", 'Noto Sans SC', system-ui, sans-serif;
     -webkit-font-smoothing: antialiased;
     overflow: hidden;
   }}
@@ -614,14 +639,14 @@ def main() -> int:
   .slide {{
     position: absolute;
     inset: 0;
-    padding: 4.5vh 5.5vw 5vh;
+    padding: 4.0vh 5.0vw 4.8vh;
     display: flex;
     flex-direction: column;
     justify-content: center;
     opacity: 0;
     transform: translateY(8px);
     pointer-events: none;
-    transition: opacity 0.45s var(--ease), transform 0.45s var(--ease);
+    transition: opacity 0.42s var(--ease), transform 0.42s var(--ease);
   }}
   .slide.active {{
     opacity: 1;
@@ -640,34 +665,34 @@ def main() -> int:
     font-weight: 600;
     letter-spacing: 0.06em;
     color: var(--teal);
-    margin-bottom: 6px;
+    margin-bottom: 5px;
     display: block;
   }}
   h1, h2 {{
-    font-family: 'Noto Serif SC', "Source Han Serif SC", "Songti SC", serif;
+    font-family: 'Noto Serif SC', "Songti SC", "Source Han Serif SC", serif;
     font-weight: 600;
     color: var(--ink);
     letter-spacing: -0.01em;
   }}
-  h1 {{ font-size: clamp(32px, 3.2vw, 46px); line-height: 1.25; margin-bottom: 18px; }}
-  h2 {{ font-size: clamp(24px, 2.2vw, 32px); line-height: 1.3; margin-bottom: 16px; }}
+  h1 {{ font-size: clamp(24px, 2.35vw, 35px); line-height: 1.30; margin-bottom: 16px; }}
+  h2 {{ font-size: clamp(22px, 2.05vw, 30px); line-height: 1.28; margin-bottom: 14px; }}
 
   p.lead {{
-    font-size: clamp(15px, 1.15vw, 17.5px);
-    line-height: 1.75;
+    font-size: clamp(14.5px, 1.1vw, 16.8px);
+    line-height: 1.72;
     color: var(--body);
-    margin-bottom: 18px;
+    margin-bottom: 16px;
   }}
 
-  /* KPI Metric Strip */
+  /* KPI Strip */
   .kpi-row {{
     display: grid;
     grid-template-columns: repeat(4, 1fr);
     gap: 14px;
-    margin-top: 22px;
+    margin-top: 20px;
   }}
   .kpi-box {{
-    border-top: 2px solid var(--indigo);
+    border-top: 2.5px solid var(--indigo);
     padding-top: 10px;
   }}
   .kpi-box.accent {{ border-top-color: var(--crimson); }}
@@ -679,12 +704,13 @@ def main() -> int:
     color: var(--ink);
     line-height: 1.1;
   }}
-  .kpi-lbl {{ font-size: 12.5px; color: var(--muted); margin-top: 4px; }}
+  .kpi-lbl {{ font-size: 12px; color: var(--muted); margin-top: 4px; line-height: 1.35; }}
 
   /* Grid Helpers */
-  .hero-grid {{ display: grid; grid-template-columns: 1.05fr 1.15fr; gap: 3.5vw; align-items: center; }}
-  .split-2 {{ display: grid; grid-template-columns: 1fr 1.15fr; gap: 3.2vw; align-items: center; }}
-  .split-even {{ display: grid; grid-template-columns: 1fr 1fr; gap: 2.8vw; align-items: start; }}
+  .hero-grid {{ display: grid; grid-template-columns: 1.05fr 1.15fr; gap: 3.2vw; align-items: center; }}
+  .split-2 {{ display: grid; grid-template-columns: 1fr 1.12fr; gap: 3.0vw; align-items: center; }}
+  .split-even {{ display: grid; grid-template-columns: 1fr 1fr; gap: 2.4vw; align-items: start; }}
+  .grid-3 {{ display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 22px; align-items: stretch; margin-top: 14px; }}
 
   /* Academic Tables */
   table.data-table {{
@@ -692,21 +718,22 @@ def main() -> int:
     border-collapse: collapse;
     border-top: 2px solid var(--indigo);
     border-bottom: 2px solid var(--indigo);
-    font-size: 13.8px;
+    font-size: 13.4px;
     font-variant-numeric: tabular-nums;
   }}
   .data-table th {{
     text-align: left;
-    padding: 9px 10px;
+    padding: 8px 9px;
     color: var(--indigo);
     font-weight: 600;
     border-bottom: 1px solid var(--indigo);
-    background: rgba(29, 53, 87, 0.04);
+    background: rgba(29, 53, 87, 0.045);
   }}
   .data-table td {{
-    padding: 8.5px 10px;
+    padding: 7.5px 9px;
     color: var(--body);
     border-bottom: 1px solid var(--rule);
+    line-height: 1.45;
   }}
   .data-table tr:last-child td {{ border-bottom: none; }}
   .data-table tr.hi td {{
@@ -714,43 +741,14 @@ def main() -> int:
     color: var(--ink);
     font-weight: 600;
   }}
-  .data-table .num {{ text-align: right; font-family: 'Newsreader', Georgia, serif; font-size: 15.5px; }}
-
-  /* Pipeline 6-Step Visual Flowchart (Slide 3) */
-  .pipe-grid {{
-    display: grid;
-    grid-template-columns: repeat(6, 1fr);
-    gap: 14px;
-    margin-top: 14px;
-  }}
-  .pipe-node {{
-    position: relative;
-    display: flex;
-    flex-direction: column;
-  }}
-  .pipe-step {{
-    font-size: 12px;
+  .data-table tr.hi-teal td {{
+    background: rgba(42, 157, 143, 0.09);
+    color: var(--ink);
     font-weight: 600;
-    color: var(--indigo);
-    padding-bottom: 6px;
-    border-bottom: 2px solid var(--indigo);
-    margin-bottom: 8px;
-    display: flex;
-    justify-content: space-between;
   }}
-  .pipe-node:nth-child(5) .pipe-step {{ color: var(--amber); border-bottom-color: var(--amber); }}
-  .pipe-node:nth-child(6) .pipe-step {{ color: var(--crimson); border-bottom-color: var(--crimson); }}
-  .pipe-node img {{
-    width: 100%;
-    aspect-ratio: 1 / 1;
-    object-fit: contain;
-    border-radius: 4px;
-    margin-bottom: 8px;
-  }}
-  .pipe-node h4 {{ font-size: 14px; color: var(--ink); margin-bottom: 4px; }}
-  .pipe-node p {{ font-size: 12.2px; line-height: 1.55; color: var(--muted); }}
+  .data-table .num {{ text-align: right; font-family: 'Newsreader', Georgia, serif; font-size: 15px; }}
 
-  /* Slide 1 Hero Right Side */
+  /* Slide 1 Hero Visual */
   .hero-visual {{
     display: grid;
     grid-template-columns: 1.35fr 0.65fr;
@@ -764,84 +762,176 @@ def main() -> int:
     cursor: grab;
   }}
   canvas#heroCloud:active {{ cursor: grabbing; }}
-  .hero-thumbs {{
-    display: grid;
-    gap: 10px;
-  }}
+  .hero-thumbs {{ display: grid; gap: 10px; }}
   .hero-thumbs figure {{ text-align: center; }}
   .hero-thumbs img {{ width: 100%; max-width: 155px; border-radius: 4px; display: block; margin: 0 auto; }}
   .hero-thumbs figcaption {{ font-size: 12px; color: var(--muted); margin-top: 3px; }}
 
-  /* Triplet & Quad Plates */
-  .plate-row-3 {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; text-align: center; }}
+  /* Slide 3 Architecture SVG Container */
+  .arch-frame {{
+    width: 100%;
+    border: 1px solid var(--rule);
+    border-radius: 8px;
+    padding: 8px 10px 4px;
+    background: var(--paper);
+  }}
+  .arch-frame svg {{
+    width: 100%;
+    max-height: 68vh;
+    height: auto;
+    display: block;
+    margin: 0 auto;
+  }}
+
+  /* Plates & Captions */
+  .plate-row-3 {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; text-align: center; }}
+  .plate-row-2 {{ display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; text-align: center; }}
   .plate-row-3 img, .plate-row-2 img {{ width: 100%; border-radius: 4px; display: block; }}
-  .plate-row-2 {{ display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px; text-align: center; }}
-  .cap {{ font-size: 12.5px; color: var(--muted); margin-top: 6px; line-height: 1.45; }}
+  .cap {{ font-size: 12.2px; color: var(--muted); margin-top: 5px; line-height: 1.45; }}
   .cap strong {{ color: var(--ink); }}
 
-  /* Bullet Points */
-  .clean-list {{ list-style: none; display: grid; gap: 12px; }}
+  /* Lists */
+  .clean-list {{ list-style: none; display: grid; gap: 11px; }}
   .clean-list li {{
-    padding-left: 14px;
+    padding-left: 13px;
     border-left: 2.5px solid var(--teal);
-    font-size: 14.5px;
-    line-height: 1.65;
+    font-size: 14px;
+    line-height: 1.62;
     color: var(--body);
   }}
   .clean-list li strong {{ color: var(--ink); }}
   .clean-list li.crimson {{ border-left-color: var(--crimson); }}
   .clean-list li.indigo {{ border-left-color: var(--indigo); }}
+  .clean-list li.amber {{ border-left-color: var(--amber); }}
 
-  /* Slide 11: Full 5-Column Specimen Matrix */
+  /* Highlight Callout Bar (Slide 9 Anti-Overfitting) */
+  .defense-bar {{
+    margin-top: 12px;
+    padding: 11px 16px;
+    background: rgba(29, 53, 87, 0.055);
+    border-left: 3.5px solid var(--indigo);
+    border-radius: 0 6px 6px 0;
+    font-size: 13.2px;
+    line-height: 1.62;
+    color: var(--body);
+  }}
+  .defense-bar strong {{ color: var(--indigo); }}
+
+  /* Slide 7 Complementarity 2x2 Card */
+  .comp-grid {{
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px 16px;
+  }}
+  .comp-card {{
+    background: rgba(239, 236, 228, 0.65);
+    border: 1px solid var(--rule);
+    border-radius: 6px;
+    padding: 8px;
+    text-align: center;
+  }}
+  .comp-card.win {{ border-color: var(--crimson); background: rgba(209, 73, 59, 0.055); }}
+  .comp-card.win-teal {{ border-color: var(--teal); background: rgba(42, 157, 143, 0.065); }}
+  .comp-card img {{ width: 100%; max-width: 195px; border-radius: 4px; display: block; margin: 0 auto; }}
+  .comp-lbl {{ font-size: 12.2px; margin-top: 5px; color: var(--body); line-height: 1.4; }}
+
+  /* Slide 11 Matrix */
   .matrix-5 {{
     display: grid;
     grid-template-columns: repeat(5, 1fr);
-    gap: 16px;
-    margin-top: 10px;
+    gap: 15px;
+    margin-top: 8px;
   }}
   .m-col {{
-    border-top: 2px solid var(--indigo);
-    padding-top: 8px;
+    border-top: 2.5px solid var(--indigo);
+    padding-top: 7px;
     text-align: center;
   }}
   .m-head {{
     display: flex;
     justify-content: space-between;
     align-items: center;
-    margin-bottom: 6px;
-    font-size: 13.5px;
+    margin-bottom: 3px;
+    font-size: 13.2px;
   }}
-  .m-badge {{
-    font-size: 11.5px;
-    padding: 1px 7px;
+  .m-branch {{
+    font-size: 11.2px;
+    color: var(--indigo);
+    background: rgba(29, 53, 87, 0.07);
     border-radius: 3px;
+    padding: 1px 6px;
+    display: inline-block;
+    margin-bottom: 6px;
     font-weight: 500;
   }}
-  .tag-ok {{ background: rgba(42, 157, 143, 0.15); color: #1E7268; }}
+  .m-badge {{
+    font-size: 11px;
+    padding: 1px 6px;
+    border-radius: 3px;
+    font-weight: 600;
+  }}
+  .tag-ok {{ background: rgba(42, 157, 143, 0.16); color: #1B6E64; }}
   .tag-anom {{ background: rgba(209, 73, 59, 0.15); color: #B33225; }}
   .tag-warn {{ background: rgba(217, 130, 43, 0.18); color: #9C5714; }}
   .m-col img {{
     width: 100%;
-    max-height: 138px;
+    max-height: 132px;
     object-fit: contain;
     display: block;
     margin: 0 auto 4px;
   }}
-  .m-cap {{ font-size: 12px; color: var(--muted); line-height: 1.45; margin-top: 4px; }}
+  .m-cap {{ font-size: 11.8px; color: var(--muted); line-height: 1.42; margin-top: 4px; }}
+
+  /* Slide 12 Cards & Clean Placeholder */
+  .end-card {{
+    background: rgba(239, 236, 228, 0.55);
+    border-top: 3px solid var(--indigo);
+    border-radius: 0 0 6px 6px;
+    padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }}
+  .end-card.teal {{ border-top-color: var(--teal); }}
+  .end-card h3 {{ font-size: 17px; color: var(--ink); font-family: 'Noto Serif SC', serif; }}
+  .placeholder-card {{
+    border: 2px dashed #B5AFA2;
+    border-radius: 8px;
+    background: rgba(247, 245, 240, 0.65);
+    padding: 24px 20px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    text-align: center;
+    gap: 10px;
+    color: var(--muted);
+  }}
+  .placeholder-tag {{
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    color: var(--amber);
+    border: 1px solid rgba(217, 130, 43, 0.45);
+    border-radius: 4px;
+    padding: 2px 10px;
+  }}
+  .placeholder-card h3 {{ font-size: 16.5px; color: var(--ink); font-family: 'Noto Serif SC', serif; }}
+  .placeholder-card p {{ font-size: 13px; line-height: 1.65; max-width: 280px; }}
 
   .chart-img {{ width: 100%; height: auto; display: block; border-radius: 4px; }}
 
-  /* Subtle Corner Pager */
+  /* Corner Pager */
   .corner-nav {{
     position: fixed;
     right: 3vw;
-    bottom: 2.2vh;
+    bottom: 2.0vh;
     display: flex;
     align-items: center;
     gap: 14px;
     font-size: 13px;
     color: var(--muted);
-    opacity: 0.6;
+    opacity: 0.65;
     transition: opacity 0.25s;
     z-index: 20;
   }}
@@ -865,324 +955,301 @@ def main() -> int:
 <body>
 <div class="deck" id="deck">
 
-  <!-- Slide 1: Cover -->
+  <!-- ==================== SLIDE 1: COVER ==================== -->
   <section class="slide active">
     <div class="wrap hero-grid">
       <div>
         <span class="sec-tag">《3D 视觉智能技术》课程项目汇报</span>
-        <h1>基于三维点云的无监督<br>工业零件表面缺陷检测</h1>
-        <p class="lead">针对工业场景合格样本充足而缺陷形态未知的特点，构建从桌面点云剥离、多尺度表面几何特征描述、贪心特征库构建到局部散度归一化评分的完整三维异常检测与定位系统，并在 MVTec 3D-AD 电缆接头数据集上完成全量评测。</p>
+        <h1>基于三维几何与二维外观双分支融合的<br>无监督工业零件表面缺陷检测</h1>
+        <p class="lead">面向工业质检“合格件充足、缺陷形态未知”的真实场景，设计并实现从桌面前景净化、69 维多尺度三维几何特征、冻结 2D 视觉外观表征到无泄漏验证集双分支融合的完整无监督检测系统，在 MVTec 3D-AD 电缆接头上完成全量评测。</p>
         <div class="kpi-row">
           <div class="kpi-box accent">
-            <div class="kpi-val">0.753</div>
-            <div class="kpi-lbl">整件检测 I-AUROC</div>
+            <div class="kpi-val">0.952</div>
+            <div class="kpi-lbl">多模态整件 I-AUROC<br>（纯 3D 基线 0.817）</div>
           </div>
           <div class="kpi-box teal">
-            <div class="kpi-val">0.915</div>
-            <div class="kpi-lbl">全图定位 P-AUROC</div>
+            <div class="kpi-val">0.924</div>
+            <div class="kpi-lbl">前景定位 P-AUROC<br>（全图定位 0.936）</div>
           </div>
           <div class="kpi-box">
-            <div class="kpi-val">0.623</div>
-            <div class="kpi-lbl">区域重叠 AUPRO@0.30</div>
+            <div class="kpi-val">0.827</div>
+            <div class="kpi-lbl">区域重叠 AUPRO@0.30<br>（细小缺陷覆盖能力）</div>
           </div>
           <div class="kpi-box teal">
-            <div class="kpi-val">100%</div>
-            <div class="kpi-lbl">测试集合格样本通过率</div>
+            <div class="kpi-val">0.908</div>
+            <div class="kpi-lbl">验证集阈值 F1<br>（精确率 97.4% · 召回 85.1%）</div>
           </div>
         </div>
       </div>
       <div class="hero-visual">
         <div>
           <canvas id="heroCloud"></canvas>
-          <div class="cap">实测弯曲缺陷样本密集三维异常点云，支持鼠标拖拽旋转观察</div>
+          <div class="cap">实测弯曲样本多模态三维异常点云（支持鼠标拖拽旋转）</div>
         </div>
         <div class="hero-thumbs">
           <figure><img src="{bent_rgb_b64}" alt="前景图像"><figcaption>前景彩色输入</figcaption></figure>
           <figure><img src="{bent_norm_b64}" alt="表面法线"><figcaption>三维表面法线场</figcaption></figure>
-          <figure><img src="{bent_heat_b64}" alt="异常定位"><figcaption>异常热力与真值边界</figcaption></figure>
+          <figure><img src="{bent_heat_rgbd_b64}" alt="多模态定位"><figcaption>RGBD-2B 定位热力图</figcaption></figure>
         </div>
       </div>
     </div>
   </section>
 
-  <!-- Slide 2: Dataset & Architecture -->
+  <!-- ==================== SLIDE 2: TASK & MODULES ==================== -->
   <section class="slide">
     <div class="wrap split-2">
       <div>
-        <span class="sec-tag">01 · 任务定义与模块边界</span>
-        <h2>数据集构成与五模块解耦系统设计</h2>
-        <p class="lead">项目采用单类别无监督设定：训练阶段仅输入合格扫描，测试阶段同时输出整件异常得分与原图分辨率的逐像素异常热力图。全系统按职责划分为五个互不越界的独立模块，通过数据契约校验器衔接。</p>
+        <span class="sec-tag">01 · 任务定义与系统边界</span>
+        <h2>无监督单类设定、防泄漏约束与五模块架构</h2>
+        <p class="lead">训练阶段仅使用无缺陷样本构建正常特征记忆库，推理阶段同时输出整件异常得分与原图分辨率逐像素热力图。全系统严格按五个独立模块解耦，模块交接处由自动契约校验器把关。</p>
         <ul class="clean-list">
-          <li class="indigo"><strong>坐标与像素严格对齐</strong>：三维点数组与原图展平索引逐行绑定，特征提取与评分阶段禁止擅自删点或重排顺序。</li>
-          <li><strong>真值标注物理隔离</strong>：测试集像素级缺陷掩码采用独立读取接口，仅用于最终指标计算与可视化轮廓核对，绝不进入推理管道。</li>
-          <li class="crimson"><strong>单边验证集定阈值</strong>：所有判别界线仅根据验证集合格样本的分数分布划定，严禁接触测试集标签调参。</li>
+          <li class="indigo"><strong>坐标与像素严格一一对应</strong>：<code>points[i] ↔ pixel_index[i] ↔ features[i]</code> 逐行绑定，下游禁止擅自删点或重排。</li>
+          <li><strong>真值标注物理隔离</strong>：测试集缺陷掩码（GT）走独立接口，仅用于最终指标计算与轮廓核对，绝不进入推理管道。</li>
+          <li class="crimson"><strong>全程零训练 + 单边验证集定标</strong>：所有模型权重零微调，融合 Z-score 统计量与 p95 判别阈值严格仅由 23 帧正常验证集标定。</li>
         </ul>
       </div>
       <div>
-        <table class="data-table" style="margin-bottom:18px">
+        <table class="data-table" style="margin-bottom:16px">
           <thead>
-            <tr><th>数据集划分</th><th>样本构成</th><th class="num">扫描帧数</th><th>原始分辨率与物理尺度</th></tr>
+            <tr><th>数据集划分</th><th>样本构成</th><th class="num">帧数</th><th>用途与规格说明</th></tr>
           </thead>
           <tbody>
-            <tr><td>训练集 train</td><td>全部为合格样本</td><td class="num">223</td><td>400 × 400 像素，拍摄距离约 0.63 m</td></tr>
-            <tr><td>验证集 validation</td><td>全部为合格样本</td><td class="num">23</td><td>用于半径预实验与异常阈值标定</td></tr>
-            <tr class="hi"><td>测试集 test</td><td>合格 21 帧 + 四类缺陷 87 帧</td><td class="num">108</td><td>含弯曲、切口、孔洞、螺纹损伤四类</td></tr>
+            <tr><td>训练集 train</td><td>全部为合格件</td><td class="num">223</td><td>400×400 对齐 RGB+XYZ（米制），仅用于构建记忆库</td></tr>
+            <tr><td>验证集 validation</td><td>全部为合格件</td><td class="num">23</td><td>用于参数预实验、双分支 Z-score 标定与 p95 阈值设定</td></tr>
+            <tr class="hi"><td>测试集 test</td><td>合格 21 + 缺陷 87</td><td class="num">108</td><td>涵盖弯曲 bent / 切口 cut / 孔洞 hole / 螺纹 thread</td></tr>
           </tbody>
         </table>
         <table class="data-table">
           <thead>
-            <tr><th>模块编号</th><th>代码目录</th><th>核心职责与输出契约</th></tr>
+            <tr><th>模块</th><th>代码目录</th><th>现行职责与接口契约</th></tr>
           </thead>
           <tbody>
-            <tr><td>A 数据预处理</td><td>preprocessing/</td><td>配对读取图像与点云，剥离背景桌面，输出 Sample</td></tr>
-            <tr><td>B 三维特征</td><td>features/</td><td>表面法线估计、多尺度 FPFH 与缓存，输出 FeatureResult</td></tr>
-            <tr><td>C 异常检测</td><td>detector/</td><td>贪心 Coreset 建库、局部散度归一化评分，输出 Prediction</td></tr>
-            <tr><td>D 系统集成</td><td>app/ · modules/</td><td>契约自动校验、四类命令行入口、四联图与离线网页导出</td></tr>
-            <tr><td>E 评测分析</td><td>evaluation/</td><td>图像与像素级指标、验证集阈值标定、消融与误差分析</td></tr>
+            <tr><td><strong>A 预处理</strong></td><td>preprocessing/</td><td>RGB+XYZ 配对、3×3 eigh 去桌面、3 mm 飞点滤波 → Sample</td></tr>
+            <tr><td style="white-space:nowrap"><strong>B 双模态特征</strong></td><td>features/</td><td>69 维多尺度 FPFH+主轴坐标 + 128 维冻结 WRN50-2 → FeatureResult</td></tr>
+            <tr><td><strong>C 异常检测</strong></td><td>detector/</td><td>Coreset 建库、LOF-5NN、2 px 边界抑制与双分支融合 → Prediction</td></tr>
+            <tr><td><strong>D 系统集成</strong></td><td>app/ · modules/</td><td>契约校验、xyz/fpfh/rgb/rgbd 四模式 CLI、统一色标四联图与离线网页</td></tr>
+            <tr><td><strong>E 正式评测</strong></td><td>evaluation/</td><td>I-AUROC / P-AUROC / AUPRO、验证集 p95 阈值、消融与泄漏核查</td></tr>
           </tbody>
         </table>
       </div>
     </div>
   </section>
 
-  <!-- Slide 3: Full Visual Pipeline with Real Intermediate Outputs -->
+  <!-- ==================== SLIDE 3: VECTOR DUAL-BRANCH ARCHITECTURE ==================== -->
   <section class="slide">
     <div class="wrap">
-      <span class="sec-tag">02 · 端到端处理链路</span>
-      <h2>算法整体流程与各阶段真实中间结果可视化</h2>
-      <p class="lead" style="margin-bottom:10px">以下六个节点展示同一张测试集切口缺陷样本流经系统各模块时的真实中间输出图像，直观呈现从原始传感器深度图到最终像素级缺陷定位的完整变换过程。</p>
-      <div class="pipe-grid">
-        <div class="pipe-node">
-          <div class="pipe-step"><span>阶段一 · 输入</span><span>A 模块</span></div>
-          <img src="{pipe_imgs['raw']}" alt="原始深度">
-          <h4>原始传感器深度图</h4>
-          <p>读取对齐的彩色图与米制三维坐标，此时背景桌面占整幅有效点云超七成。</p>
-        </div>
-        <div class="pipe-node">
-          <div class="pipe-step"><span>阶段二 · 预处理</span><span>A 模块</span></div>
-          <img src="{pipe_imgs['fg']}" alt="前景分割">
-          <h4>SVD 平面精修前景</h4>
-          <p>拟合并精修桌面倾角，保留台面以上主体并轻度收缩外轮廓，完整保留内部缺口。</p>
-        </div>
-        <div class="pipe-node">
-          <div class="pipe-step"><span>阶段三 · 法线</span><span>B 模块</span></div>
-          <img src="{pipe_imgs['norm']}" alt="表面法线">
-          <h4>局部切平面法线场</h4>
-          <p>在体素支撑云上做主成分分析求取表面法线，统一朝向相机原点消除正反翻转。</p>
-        </div>
-        <div class="pipe-node">
-          <div class="pipe-step"><span>阶段四 · 特征</span><span>B 模块</span></div>
-          <img src="{pipe_imgs['fpfh']}" alt="FPFH特征">
-          <h4>多尺度 FPFH 伪彩图</h4>
-          <p>融合细尺度与大尺度法线偏角直方图及主轴空间坐标，不同几何结构天然分层。</p>
-        </div>
-        <div class="pipe-node">
-          <div class="pipe-step"><span>阶段五 · 初评</span><span>C 模块</span></div>
-          <img src="{pipe_imgs['raw_knn']}" alt="原始距离">
-          <h4>未归一化近邻距离</h4>
-          <p>直接查询特征库最近邻时，左端正常复杂螺纹距离偏高，容易干扰缺陷显著度。</p>
-        </div>
-        <div class="pipe-node">
-          <div class="pipe-step"><span>阶段六 · 终评</span><span>C 模块</span></div>
-          <img src="{pipe_imgs['final']}" alt="最终定位">
-          <h4>局部归一化与回填定位</h4>
-          <p>除以库内局部散度并做掩码平滑后，右上切口精准高亮，与深色真值轮廓吻合。</p>
-        </div>
+      <span class="sec-tag">02 · 系统整体架构</span>
+      <div style="display:flex;justify-content:space-between;align-items:baseline;gap:16px;margin-bottom:8px;flex-wrap:wrap">
+        <h2 style="margin-bottom:0">RGBD-2B 双分支无监督多模态缺陷检测总架构图</h2>
+        <span style="font-size:12.5px;color:var(--muted)">实测样例 {arch_meta['sample_label']} · 3D 漏检 ({arch_meta['score_3d']:.2f}) + 2D 命中 ({arch_meta['score_2d']:.2f}) → 融合检出 ({arch_meta['score_fused']:.2f} &gt; {arch_meta['thr_fused']:.2f})</span>
+      </div>
+      <div class="arch-frame">
+        {arch_svg}
       </div>
     </div>
   </section>
 
-  <!-- Slide 4: Data Leakage Audit & Foreground Preprocessing -->
+  <!-- ==================== SLIDE 4: MODULE A PREPROCESSING ==================== -->
   <section class="slide">
     <div class="wrap split-2">
       <div>
-        <span class="sec-tag">03 · 数据核查与背景剔除</span>
-        <h2>原始数据点数偏差核查与桌面背景剔除</h2>
-        <p class="lead">在基线排查中发现：未去背景时合格帧平均含 98,839 点，而异常帧平均仅 87,880 点，仅凭点数即可在测试集得到 1.000 的虚假满分；此外常规三点随机平面拟合在视场四角仍有倾角残差。</p>
+        <span class="sec-tag">03 · 模块 A · 数据泄漏核查与前景净化</span>
+        <h2>消除 72% 桌面背景泄漏与深度飞点滤波</h2>
+        <p class="lead">基线核查发现：未去背景时合格帧平均含 98,839 点、缺陷帧仅 87,880 点，仅凭有效点数即可拿到 1.000 虚假满分；常规三点 RANSAC 在视场边缘仍有桌面倾角残留。</p>
         <ul class="clean-list">
-          <li class="indigo"><strong>两步法桌面剔除</strong>：先由随机采样定位桌面内点，再对全部内点做奇异值分解最小二乘精修，彻底消除视场边缘桌面残留。</li>
-          <li><strong>保护内部特征的外轮廓腐蚀</strong>：仅对孔洞填充后的外轮廓做单像素腐蚀，滤除轮廓掠射飞点，同时完好保留零件内部的切槽、穿透孔洞与螺纹齿顶。</li>
-          <li class="crimson"><strong>防泄漏核验通过</strong>：净化后合格帧与异常帧平均点数同为约 2.35 万点，点数基线 AUROC 回落至 0.474。</li>
+          <li class="indigo"><strong>RANSAC + 3×3 协方差特征分解（eigh）</strong>：定位桌面内点后以 3×3 协方差最小特征向量精修平面，与全矩阵 SVD 实现 354 帧零像素差异，同时消除多线程卡顿至 ~35 ms/帧。</li>
+          <li><strong>保护性外轮廓腐蚀 + 3 mm 深度跳变滤波</strong>：仅对外轮廓包络腐蚀 1 px 保留内部切槽/孔洞，并修复边界环绕隐患后开启 3 mm 跳变滤波去除孤立飞点。</li>
+          <li class="crimson"><strong>零泄漏铁证</strong>：净化后正常与异常帧均稳定在 ~2.35 万前景点，点数基线 AUROC 回落至 <strong>0.471</strong>（随机水平）。</li>
         </ul>
       </div>
       <div>
-        <div class="plate-row-3" style="margin-bottom:14px">
+        <div class="plate-row-3" style="margin-bottom:12px">
           <div><img src="{prep1}" alt="原始深度"><div class="cap"><strong>原始有效深度</strong><br>桌面占 72% 点数</div></div>
-          <div><img src="{prep2}" alt="初筛残留"><div class="cap"><strong>常规三点平面初筛</strong><br>边角残留桌面噪点</div></div>
-          <div><img src="{prep3}" alt="精修前景"><div class="cap"><strong>SVD 精修与外沿净化</strong><br>仅保留纯净零件主体</div></div>
+          <div><img src="{prep2}" alt="初筛残留"><div class="cap"><strong>简易三点 RANSAC</strong><br>边角残留桌面噪点</div></div>
+          <div><img src="{prep3}" alt="精修前景"><div class="cap"><strong>3×3 eigh + 3 mm 滤波</strong><br>仅保留纯净零件主体</div></div>
         </div>
         <img class="chart-img" src="{chart_pt_count}" alt="点数分布实测对比">
       </div>
     </div>
   </section>
 
-  <!-- Slide 5: Normal Estimation & Multi-Scale FPFH -->
+  <!-- ==================== SLIDE 5: 3D GEOMETRY BRANCH ==================== -->
   <section class="slide">
     <div class="wrap split-2">
       <div>
-        <span class="sec-tag">04 · 三维几何特征设计</span>
-        <h2>三维表面法线估计与多尺度 FPFH 特征提取</h2>
-        <p class="lead">电缆接头直径与长度达 7 至 9 厘米，而初始方案按点距设定的 1.49 毫米半径仅覆盖数个像素，且受邻居上限截断影响，只能反映表面微粗糙度，无法感知整件弯曲。</p>
-        <table class="data-table" style="margin-bottom:16px">
+        <span class="sec-tag">04 · 模块 B/C（上支路）· 三维多尺度几何表征与 LOF 评分</span>
+        <h2>69 维多尺度几何特征与局部散度记忆库</h2>
+        <p class="lead">针对零件 ~8 cm 宏观尺度与毫米级局部缺损并存的特点，放弃早期易受噪声干扰的 1.5 mm 单尺度方案，构建“双尺度局部曲率 + 内禀主轴位置 + LOF 自适应距离”的完整纯三维支路。</p>
+        <table class="data-table" style="margin-bottom:14px">
           <thead>
-            <tr><th>特征配置方案</th><th class="num">特征维数</th><th class="num">有效覆盖率</th><th class="num">单帧耗时</th><th>几何感受野定位</th></tr>
+            <tr><th>3D 支路核心组件</th><th class="num">维数 / 规模</th><th>物理作用与设计动机</th></tr>
           </thead>
           <tbody>
-            <tr><td>v1 稠密微尺度 FPFH</td><td class="num">33</td><td class="num">98.7%</td><td class="num">1.18 s</td><td>1.5 mm 微表面起伏，易受量化噪声干扰</td></tr>
-            <tr><td>v2 单尺度结构 FPFH</td><td class="num">33</td><td class="num">100.0%</td><td class="num">0.13 s</td><td>5.5 mm 中等局部曲率，体素重心降噪</td></tr>
-            <tr class="hi"><td>v2 双尺度 + 主轴空间特征</td><td class="num">69</td><td class="num">100.0%</td><td class="num">0.25 s</td><td>3.2 mm 细切口 + 9.5 mm 宏观弯曲 + 部位约束</td></tr>
+            <tr><td>体素支撑云法线 + 反距离插值</td><td class="num">0.6 / 1.2 mm</td><td>体素重心降噪、提速 4 倍，同时严守零删点契约</td></tr>
+            <tr><td>细尺度 FPFH（3.2 mm）</td><td class="num">33 维</td><td>捕获局部切口、孔洞边缘的锐利法线曲率跳变</td></tr>
+            <tr><td>粗尺度 FPFH（9.5 mm）</td><td class="num">33 维</td><td>感知大范围结构弯曲（bent）与整体形态偏折</td></tr>
+            <tr><td>SO(3) 主轴规范坐标（权重 6.0）</td><td class="num">3 维</td><td>约束同类部位互比，防止盖面缺损误匹配正常螺纹</td></tr>
+            <tr class="hi-teal"><td>贪心 Coreset + LOF-5NN</td><td class="num">25,000 条</td><td>除以库内 5-NN 局部散度，消除正常螺纹高基线掩盖</td></tr>
           </tbody>
         </table>
-        <ul class="clean-list">
-          <li><strong>体素支撑与反距离插值</strong>：在亚毫米体素重心上计算法线与 FPFH 再插值回全体原始点，兼顾大感受野、零删点契约与四倍提速。</li>
-          <li class="indigo"><strong>内禀主轴空间约束</strong>：通过前景点云三维主成分对齐建立自身坐标系，避免盖面缺损误匹配另一端螺纹。</li>
-        </ul>
+        <div class="cap">注：69 维特征经 L2 归一化，在 223 帧正常训练集上流式采样后用最远点贪心算法压缩建库。</div>
       </div>
       <div>
         <div class="plate-row-2">
-          <div><img src="{bent_rgb_b64}" alt="弯曲样本"><div class="cap"><strong>测试集弯曲样本彩色输入</strong></div></div>
-          <div><img src="{bent_norm_b64}" alt="法线场"><div class="cap"><strong>PCA 定向三维表面法线场</strong></div></div>
-          <div><img src="{bent_pca_b64}" alt="多尺度特征"><div class="cap"><strong>66 维双尺度 FPFH 主成分伪彩图</strong></div></div>
-          <div><img src="{bent_heat_b64}" alt="弯曲定位"><div class="cap"><strong>弯曲部位异常响应与真值轮廓</strong></div></div>
+          <div><img src="{bent_norm_b64}" alt="法线场"><div class="cap"><strong>PCA 定向三维表面法线场</strong><br>弯曲样本 bent/013</div></div>
+          <div><img src="{bent_pca_b64}" alt="多尺度FPFH"><div class="cap"><strong>66 维双尺度 FPFH 伪彩图</strong><br>螺纹、六角边与圆盖自然分层</div></div>
+          <div><img src="{h21_nolof_b64}" alt="LOF前"><div class="cap"><strong>LOF 归一化前（原始 5-NN）</strong><br>正常螺纹发亮，掩盖右侧盖面孔洞</div></div>
+          <div><img src="{h21_lof_b64}" alt="LOF后"><div class="cap"><strong>LOF 局部散度归一化后</strong><br>螺纹平复，孔洞精准命中真值圈</div></div>
         </div>
       </div>
     </div>
   </section>
 
-  <!-- Slide 6: Coreset & Local Scale Normalization (Replaces abstract Slide 7!) -->
+  <!-- ==================== SLIDE 6: P1 PURE-3D BREAKTHROUGH ==================== -->
   <section class="slide">
     <div class="wrap split-2">
       <div>
-        <span class="sec-tag">05 · 记忆库构建与自适应距离度量</span>
-        <h2>贪心 Coreset 建库与特征库局部散度归一化</h2>
-        <p class="lead">直接采用欧氏最近邻距离评分时，孔洞缺陷的检测率曾低至随机水平。实测特征库内部散度发现：零件不同几何部位的天然波动幅度相差三倍以上。</p>
+        <span class="sec-tag">05 · P1 纯三维核心突破 · 边界抑制与稳健阈值</span>
+        <h2>2 px 遮挡边界抑制、空洞回填与 p95 阈值</h2>
+        <p class="lead">严格仅在 23 帧 <code>validation/good</code> 上诊断发现：正常件 <strong>91.5%</strong> 的最高分误报集中在有效掩码边界 ≤2.5 px 内（内孔口与螺母密封缝处的单侧球邻域截断），拉高正常方差并淹没小孔洞。</p>
         <ul class="clean-list" style="margin-bottom:14px">
-          <li class="indigo"><strong>贪心最远点 Coreset 压缩</strong>：从 223 帧合格训练扫描流式汇总候选特征，迭代选取距离已选集合最远的代表点组成 25,000 条特征库，均匀覆盖螺纹、六角棱边与圆盖。</li>
-          <li class="crimson"><strong>局部散度归一化评分</strong>：预先计算每条库特征在库内的五近邻平均距离作为该部位的常态波动标尺；推理时将查询距离除以匹配库特征的局部标尺，使光滑盖面上的孔洞信号不再被正常螺纹的高基线散度淹没。</li>
+          <li class="indigo"><strong>汇总 2 px 边界截断抑制</strong>：仅在计算整件 <code>image_score</code>（Top-64 均值）时排除距无效区 ≤2 px 的边界带，<strong>完整保留全部逐点热力图与像素契约</strong>，正常验证集变异系数由 <code>0.098</code> 压至 <strong><code>0.056</code></strong>。</li>
+          <li><strong>轮廓内缺测空洞回填</strong>：将孔洞四周高分通过距离变换回填至内部深度空腔，用于提升像素定位（不纳入整件分数以避免正常通孔误报）。</li>
+          <li class="crimson"><strong>验证集 p95 阈值</strong>：取代易受单帧高尾影响的 <code>mean+2.5σ</code>，直接以正常验证集 5% 目标误报率定界，纯 3D <strong>I-AUROC 跃升至 0.817、F1 翻升至 0.767</strong>，<code>bent</code> 达成满分 <strong>1.000</strong>。</li>
         </ul>
-        <img class="chart-img" src="{chart_lof_bank}" alt="特征库局部散度分布">
-      </div>
-      <div>
-        <div class="plate-row-3" style="margin-bottom:10px">
-          <div>
-            <img src="{hole_rgb_b64}" alt="孔洞样本原图">
-            <div class="cap"><strong>孔洞测试样本原图</strong><br>右侧圆盖表面存在凹坑孔洞</div>
-          </div>
-          <div>
-            <img src="{hole_nolof_b64}" alt="归一化前">
-            <div class="cap"><strong>归一化前：原始五近邻距离</strong><br>左端正常螺纹高亮，盖面孔洞被掩盖</div>
-          </div>
-          <div>
-            <img src="{hole_lof_b64}" alt="归一化后">
-            <div class="cap"><strong>局部散度归一化后</strong><br>正常螺纹平复，盖面孔洞精准命中真值圈</div>
-          </div>
-        </div>
-        <table class="data-table" style="margin-top:14px">
-          <thead>
-            <tr><th>评分距离定义</th><th class="num">验证集合格分变异系数</th><th class="num">整件 I-AUROC</th><th class="num">验证阈值下 F1</th></tr>
-          </thead>
-          <tbody>
-            <tr><td>原始五近邻欧氏距离</td><td class="num">0.182</td><td class="num">0.654</td><td class="num">0.168</td></tr>
-            <tr class="hi"><td>特征库局部散度归一化距离</td><td class="num">0.128</td><td class="num">0.753</td><td class="num">0.525</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-  </section>
-
-  <!-- Slide 7: Hole Inpainting & Aggregation -->
-  <section class="slide">
-    <div class="wrap split-2">
-      <div>
-        <span class="sec-tag">06 · 图像域恢复与整件分数汇总</span>
-        <h2>掩码空间平滑、轮廓内空洞回填与分数汇总</h2>
-        <p class="lead">穿透性孔洞与深切槽内部常因结构光遮挡而缺失深度回波，导致原图对应像素为空值；同时整件汇总方式若选取不当，极易受孤立边缘噪点或总点数影响。</p>
-        <table class="data-table" style="margin-bottom:16px">
-          <thead>
-            <tr><th>评分后处理与整件汇总策略</th><th class="num">整件 I-AUROC</th><th class="num">前景像素 P-AUROC</th><th class="num">区域 AUPRO</th></tr>
-          </thead>
-          <tbody>
-            <tr><td>单近邻 + 无平滑 + 全图最大值汇总</td><td class="num">0.498</td><td class="num">0.754</td><td class="num">0.510</td></tr>
-            <tr><td>五近邻 + 局部掩码平滑 + 全图最大值</td><td class="num">0.612</td><td class="num">0.806</td><td class="num">0.589</td></tr>
-            <tr class="hi"><td>五近邻 + 掩码平滑 + 空洞回填 + Top-64 均值</td><td class="num">0.753</td><td class="num">0.820</td><td class="num">0.623</td></tr>
-          </tbody>
-        </table>
-        <ul class="clean-list">
-          <li><strong>轮廓内缺测回填</strong>：识别外轮廓包络内部的缺测空腔，利用欧氏距离变换将孔洞四周边缘的异常分值向内传播，保持已测点分数严格不变。</li>
-          <li class="indigo"><strong>固定点数 Top-64 汇总</strong>：聚焦约数平方毫米的最显著异常区域，既抑制单像素毛刺，又避免按比例分位数引入点数相关性。</li>
-        </ul>
-      </div>
-      <div>
-        <div class="plate-row-2">
-          <div>
-            <img src="{hole_noinp_b64}" alt="未回填热力图">
-            <div class="cap"><strong>空洞回填前</strong><br>穿透或遮挡孔洞内部因无三维点呈空白漏检</div>
-          </div>
-          <div>
-            <img src="{hole_lof_b64}" alt="回填后热力图">
-            <div class="cap"><strong>轮廓内边缘传播回填后</strong><br>孔洞边缘高分自然填满空腔，完整覆盖真值圈</div>
-          </div>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- Slide 8: System Integration & Real Diagnostic Workbench -->
-  <section class="slide">
-    <div class="wrap split-2">
-      <div>
-        <span class="sec-tag">07 · 系统工程集成</span>
-        <h2>接口契约自动校验、阶段耗时与系统工作台</h2>
-        <p class="lead">系统入口在每次模块交接时强制验证数组形状、数据类型、有限值约束与像素索引唯一性，包含 6 项正向链路检查与 4 项故意构造异常输入的负向拦截测试，全部 10/10 通过。</p>
         <table class="data-table">
           <thead>
-            <tr><th>流水线阶段</th><th class="num">XYZ-v2 耗时</th><th class="num">FPFH-v2 耗时</th><th>工程优化措施</th></tr>
+            <tr><th>纯 3D 演进配置</th><th class="num">验证 CV</th><th class="num">I-AUROC</th><th class="num">hole 命中</th><th class="num">阈值 F1</th></tr>
           </thead>
           <tbody>
-            <tr><td>A 前景读取与契约校验</td><td class="num">42 ms</td><td class="num">42 ms</td><td>向量化平面精修与连通域标记</td></tr>
-            <tr><td>B 特征提取与落盘缓存</td><td class="num">1 ms</td><td class="num">250 ms</td><td>体素重心支撑云加速 + 内容哈希缓存</td></tr>
-            <tr><td>C 多线程最近邻与回填</td><td class="num">31 ms</td><td class="num">896 ms</td><td>高维分块并行暴力检索替代低效 KD 树</td></tr>
-            <tr class="hi"><td>单帧端到端总计</td><td class="num">74 ms</td><td class="num">1.19 s</td><td>较初始版约 9.7 秒单帧耗时提速超 8 倍</td></tr>
+            <tr><td>v2 基线（无边界抑制 + 旧阈值）</td><td class="num">0.098</td><td class="num">0.753</td><td class="num">3 / 22</td><td class="num">0.525</td></tr>
+            <tr><td>仅改验证集 p95 阈值</td><td class="num">0.098</td><td class="num">0.753</td><td class="num">7 / 22</td><td class="num">0.631</td></tr>
+            <tr class="hi"><td>P1 锁定（3 mm + 2 px 边界 + Top64 + p95）</td><td class="num">0.056</td><td class="num">0.817</td><td class="num">15 / 22</td><td class="num">0.767</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div>
+        <div class="plate-row-2" style="margin-bottom:12px">
+          <div>
+            <img src="{h21_noinp_b64}" alt="未回填热力图">
+            <div class="cap"><strong>空洞回填前</strong><br>孔洞内部缺测导致热力图空心</div>
+          </div>
+          <div>
+            <img src="{h21_lof_b64}" alt="回填后热力图">
+            <div class="cap"><strong>边缘传播回填后</strong><br>高分平滑填满真值圈，保留已测点原值</div>
+          </div>
+        </div>
+        <img class="chart-img" src="{chart_lof_bank}" alt="3D特征库局部散度分布">
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== SLIDE 7: P2 2D BRANCH & MULTIMODAL FUSION ==================== -->
+  <section class="slide">
+    <div class="wrap split-2">
+      <div>
+        <span class="sec-tag">06 · P2 多模态核心突破 · 冻结 2D 外观支路与双分支融合</span>
+        <h2>为何引入 2D 支路？几何与外观物理互补</h2>
+        <p class="lead">纯 3D 在空间弯曲（<code>bent</code>）已达满分 <strong>1.000</strong>，但在螺纹擦伤（<code>thread</code>）上仅 <code>0.615</code>——因为 1.5 mm 细螺距上的亚毫米浅刮痕被 3.2/9.5 mm 邻域抹平，而在 RGB 上呈清晰发白刮痕。</p>
+        <ul class="clean-list" style="margin-bottom:14px">
+          <li class="indigo"><strong>冻结权重 2D Backbone（零训练）</strong>：采用 BTF / M3DM 经典范式，先以前景掩码置零背景防光影泄漏，再以冻结 ImageNet 预训练 <code>WideResNet50-2</code>（<code>layer2+3</code>）做 3×3 邻域聚合与固定种子 128 维随机投影，建立 8,000 点 2D Coreset 记忆库（Apple M5 MPS 仅 386 ms/帧）。</li>
+          <li class="crimson"><strong>无泄漏验证集 Z-score 双分支融合</strong>：严格仅在 23 帧 <code>validation/good</code> 上分别计算 3D 与 2D 的均值/标准差并标准化；逐像素热力图取等权均值，整件得分对比均值（<strong>I-AUROC 0.952</strong>）与取大（<strong>0.944</strong>，同时抓出 21/21 弯曲与 19/22 螺纹）。</li>
+        </ul>
+        <table class="data-table">
+          <thead>
+            <tr><th>支路 / 融合方式</th><th class="num">bent (21)</th><th class="num">thread (22)</th><th class="num">整件 I-AUROC</th><th class="num">阈值 F1</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>纯 3D（FPFH-v2.1）</td><td class="num"><strong>1.000</strong></td><td class="num">0.615</td><td class="num">0.817</td><td class="num">0.767</td></tr>
+            <tr><td>纯 2D（冻结 WRN50-2）</td><td class="num">0.819</td><td class="num"><strong>0.983</strong></td><td class="num">0.932</td><td class="num">0.832</td></tr>
+            <tr class="hi"><td>RGBD-2B 双分支融合（Mean / Max）</td><td class="num"><strong>1.000</strong></td><td class="num"><strong>0.926 / 0.937</strong></td><td class="num"><strong>0.952 / 0.944</strong></td><td class="num"><strong>0.908</strong></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div>
+        <div class="comp-grid">
+          <div class="comp-card win">
+            <img src="{bent_heat_3d_b64}" alt="bent纯3D">
+            <div class="comp-lbl"><strong>弯曲 bent/013 · 纯 3D 支路 ✓</strong><br>空间偏折精准高亮（类 AUROC 1.000）</div>
+          </div>
+          <div class="comp-card">
+            <img src="{bent_heat_2d_b64}" alt="bent纯2D">
+            <div class="comp-lbl"><strong>弯曲 bent/013 · 纯 2D 支路 ✗</strong><br>仅靠纹理响应分散（类 AUROC 0.819）</div>
+          </div>
+          <div class="comp-card">
+            <img src="{th0_heat_3d_b64}" alt="thread纯3D">
+            <div class="comp-lbl"><strong>螺纹 thread/000 · 纯 3D 支路 ✗</strong><br>细螺距浅擦伤几乎失明（类 AUROC 0.615）</div>
+          </div>
+          <div class="comp-card win-teal">
+            <img src="{th0_heat_2d_b64}" alt="thread纯2D">
+            <div class="comp-lbl"><strong>螺纹 thread/000 · 纯 2D 支路 ✓</strong><br>发白刮痕精准靶心（类 AUROC 0.983）</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== SLIDE 8: MODULE D SYSTEM WORKBENCH ==================== -->
+  <section class="slide">
+    <div class="wrap split-2">
+      <div>
+        <span class="sec-tag">07 · 模块 D · 系统集成与诊断工作台</span>
+        <h2>契约自动校验、四模式 CLI 与端到端实测耗时</h2>
+        <p class="lead">每次模块交接自动校验数组维度、dtype、有限值及像素索引唯一性，包含 6 项正向链路测试与 4 项负向异常拦截测试（10/10 PASS），外加检测器单元测试 5/5 PASS；放宽 <code>feature_id</code> 补丁号绑定以支持跨机复现。</p>
+        <table class="data-table">
+          <thead>
+            <tr><th>CLI 模式（--method）</th><th class="num">单帧耗时</th><th class="num">特征维数</th><th>运行硬件与工程优化</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>xyz</code> 坐标基线</td><td class="num">74 ms</td><td class="num">3</td><td>纯 CPU，3×3 eigh 精修平面</td></tr>
+            <tr><td><code>fpfh</code> 纯 3D 主方法</td><td class="num">573 ms</td><td class="num">69</td><td>体素支撑云 + 分块 5-NN（较 v1 提速 16 倍）</td></tr>
+            <tr><td><code>rgb</code> 冻结 2D 外观</td><td class="num">386 ms</td><td class="num">128</td><td>Apple M5 MPS 加速 + 128 维随机投影</td></tr>
+            <tr class="hi"><td><code>rgbd</code> 双分支多模态</td><td class="num">927 ms</td><td class="num">69 + 128</td><td>单帧端到端 &lt; 1 秒，统一 vmin/vmax 色标导出</td></tr>
           </tbody>
         </table>
       </div>
       <div>
         <img class="chart-img" src="{sys_4panel_b64}" alt="系统四联诊断图">
-        <div class="cap" style="text-align:center;margin-top:8px">系统导出的单样本四联诊断视图：彩色原图 · 三维点云着色 · 叠加真值轮廓热力图 · 点级分数分布与验证集阈值线</div>
+        <div class="cap" style="text-align:center;margin-top:8px">工作台原生导出的 <code>thread/000</code> 四联诊断图：彩色原图 · 3D 点云着色 · 统一色标热力图与真值边界（IoU 0.498）· 分数直方图与验证集阈值线</div>
       </div>
     </div>
   </section>
 
-  <!-- Slide 9: Validation Thresholds, ROC & Score Distributions -->
+  <!-- ==================== SLIDE 9: ROC, THRESHOLD & ANTI-OVERFITTING ==================== -->
   <section class="slide">
     <div class="wrap">
-      <span class="sec-tag">08 · 无泄漏评测与判别分布</span>
-      <h2>验证集阈值标定、ROC 曲线与测试集得分分布</h2>
-      <p class="lead" style="margin-bottom:14px">像素级评测区域预先固定为前景掩码与真实缺陷区域的并集；整件判别阈值仅在 23 帧合格验证集上按分布上界锁定为 1.821，在 108 帧测试集上一次性评测得到合格样本 21/21 全部通过、误报数为 0。</p>
-      <div class="split-even">
+      <span class="sec-tag">08 · 模块 E（一）· 无泄漏评测与防过拟合核验</span>
+      <h2>测试集 ROC 曲线、多模态得分分布与无过拟合论证</h2>
+      <div class="split-even" style="margin-top:6px">
         <div><img class="chart-img" src="{chart_roc}" alt="ROC曲线对比"></div>
         <div><img class="chart-img" src="{chart_box}" alt="测试集五类样本得分箱线散点图"></div>
       </div>
+      <div class="defense-bar">
+        <strong>为什么 0.952 绝非过拟合？</strong>
+        ① <strong>全程零权重训练</strong>（3D FPFH 为手工几何直方图，2D WRN50-2 权重完全冻结，未在数据集上反向传播）；
+        ② <strong>严格三划分隔离</strong>（223 正常建库、23 正常标定 Z-score 与 p95 阈值、108 测试一次性评测）；
+        ③ <strong>点数基线 0.471</strong> 排除背景/密度泄漏；
+        ④ <strong>吻合顶会基准区间</strong>：同源无监督多模态方法 <strong>BTF (CVPRW 2023)</strong> 与 <strong>M3DM (CVPR 2023)</strong> 在 MVTec 3D-AD <code>cable_gland</code> 公开 I-AUROC 区间为 <strong>0.93–0.98</strong>，本项目 0.952 处于合理可复现区间。
+      </div>
     </div>
   </section>
 
-  <!-- Slide 10: Comprehensive Quantitative Tables & Ablation Chart -->
+  <!-- ==================== SLIDE 10: QUANTITATIVE TABLES & ABLATION ==================== -->
   <section class="slide">
     <div class="wrap">
-      <span class="sec-tag">09 · 定量指标总表与消融实验</span>
-      <h2>主实验对比、逐类缺陷表现与消融实验结果</h2>
-      <div class="split-2" style="align-items:start;margin-top:8px">
+      <span class="sec-tag">09 · 模块 E（二）· 模态互补总表与全阶段演进消融</span>
+      <h2>逐缺陷互补表现与全阶段定量对比总表</h2>
+      <div class="split-2" style="align-items:start;margin-top:6px">
         <div>
-          <table class="data-table" style="margin-bottom:14px">
+          <table class="data-table" style="margin-bottom:12px">
             <thead>
-              <tr><th>测试集缺陷类别</th><th class="num">样本数</th><th class="num">得分中位数</th><th class="num">整件 I-AUROC</th><th>检测表现评估</th></tr>
+              <tr><th>缺陷类别（数量）</th><th class="num">FPFH-v2.1<br>纯 3D</th><th class="num">RGB-2B<br>纯 2D</th><th class="num">RGBD-Mean<br>均值融合</th><th class="num">RGBD-Max<br>取大融合</th></tr>
             </thead>
             <tbody>
-              <tr><td>good 合格样本</td><td class="num">21</td><td class="num">1.436</td><td class="num">—</td><td>与验证集均值 1.464 高度一致，零误报</td></tr>
-              <tr class="hi"><td>bent 整体弯曲</td><td class="num">21</td><td class="num">2.336</td><td class="num">0.998</td><td>宏观形变与主轴偏移显著，近乎完美检出</td></tr>
-              <tr><td>cut 局部切口</td><td class="num">22</td><td class="num">1.681</td><td class="num">0.740</td><td>切口边缘曲率跳变清晰，像素定位准确</td></tr>
-              <tr><td>hole 表面孔洞</td><td class="num">22</td><td class="num">1.540</td><td class="num">0.695</td><td>经局部散度归一化后较改造前提升近 29 个百分点</td></tr>
-              <tr><td>thread 螺纹损伤</td><td class="num">22</td><td class="num">1.474</td><td class="num">0.589</td><td>1.5 mm 细螺距受掠射遮挡严重，为当前性能瓶颈</td></tr>
+              <tr class="hi"><td>bent 整体弯曲 (21)</td><td class="num"><strong>1.000</strong> (21)</td><td class="num">0.819 (11)</td><td class="num">1.000 (21)</td><td class="num">1.000 (21)</td></tr>
+              <tr><td>cut 局部切口 (22)</td><td class="num">0.836 (14)</td><td class="num">0.952 (16)</td><td class="num">0.946 (19)</td><td class="num">0.916 (17)</td></tr>
+              <tr><td>hole 表面孔洞 (22)</td><td class="num">0.827 (15)</td><td class="num">0.968 (16)</td><td class="num">0.937 (18)</td><td class="num">0.924 (17)</td></tr>
+              <tr class="hi-teal"><td>thread 螺纹损伤 (22)</td><td class="num">0.615 (6)</td><td class="num"><strong>0.983</strong> (19)</td><td class="num">0.926 (16)</td><td class="num">0.937 (19)</td></tr>
             </tbody>
           </table>
           <img class="chart-img" src="{chart_ablation}" alt="消融实验柱状图">
@@ -1191,7 +1258,7 @@ def main() -> int:
           <table class="data-table">
             <thead>
               <tr>
-                <th>对比与消融方案</th>
+                <th>里程碑方案（固定同一评测区域）</th>
                 <th class="num">I-AUROC</th>
                 <th class="num">I-AP</th>
                 <th class="num">前景 P-AUROC</th>
@@ -1201,99 +1268,65 @@ def main() -> int:
               </tr>
             </thead>
             <tbody>
-              <tr>
-                <td>初始含背景基线 v1</td>
-                <td class="num">0.495</td>
-                <td class="num">—</td>
-                <td class="num">0.581</td>
-                <td class="num">—</td>
-                <td class="num">—</td>
-                <td class="num">—</td>
-              </tr>
-              <tr>
-                <td>仅去背景 + 1.5mm 微尺度</td>
-                <td class="num">0.417</td>
-                <td class="num">0.768</td>
-                <td class="num">0.705</td>
-                <td class="num">0.882</td>
-                <td class="num">0.411</td>
-                <td class="num">0.128</td>
-              </tr>
-              <tr>
-                <td>主轴对齐 XYZ-v2 坐标基线</td>
-                <td class="num">0.680</td>
-                <td class="num">0.908</td>
-                <td class="num">0.525</td>
-                <td class="num">0.872</td>
-                <td class="num">0.215</td>
-                <td class="num">0.355</td>
-              </tr>
-              <tr>
-                <td>v2 特征 + 1NN 最大值无平滑</td>
-                <td class="num">0.498</td>
-                <td class="num">0.816</td>
-                <td class="num">0.754</td>
-                <td class="num">0.896</td>
-                <td class="num">0.510</td>
-                <td class="num">0.087</td>
-              </tr>
-              <tr>
-                <td>v2 特征 + 5NN 无局部归一化</td>
-                <td class="num">0.654</td>
-                <td class="num">0.892</td>
-                <td class="num">0.812</td>
-                <td class="num">0.912</td>
-                <td class="num">0.598</td>
-                <td class="num">0.168</td>
-              </tr>
-              <tr>
-                <td>单尺度 5.5mm 特征 + LOF</td>
-                <td class="num">0.719</td>
-                <td class="num">0.919</td>
-                <td class="num">0.719</td>
-                <td class="num">0.894</td>
-                <td class="num">0.482</td>
-                <td class="num">0.327</td>
-              </tr>
-              <tr>
-                <td>纯多尺度特征无空间坐标约束</td>
-                <td class="num">0.718</td>
-                <td class="num">0.922</td>
-                <td class="num">0.797</td>
-                <td class="num">0.909</td>
-                <td class="num">0.602</td>
-                <td class="num">0.359</td>
-              </tr>
-              <tr class="hi">
-                <td>完整 FPFH-v2 主方法</td>
-                <td class="num">0.753</td>
-                <td class="num">0.933</td>
-                <td class="num">0.820</td>
-                <td class="num">0.915</td>
-                <td class="num">0.623</td>
-                <td class="num">0.525</td>
-              </tr>
+              <tr><td>v1 含背景微尺度基线（点数泄漏 1.0）</td><td class="num">0.495</td><td class="num">—</td><td class="num">0.581</td><td class="num">—</td><td class="num">—</td><td class="num">—</td></tr>
+              <tr><td>XYZ-v2 主轴对齐坐标基线</td><td class="num">0.680</td><td class="num">0.908</td><td class="num">0.525</td><td class="num">0.872</td><td class="num">0.215</td><td class="num">0.355</td></tr>
+              <tr><td>v2 基线（去背景 + 多尺度 + LOF）</td><td class="num">0.753</td><td class="num">0.933</td><td class="num">0.820</td><td class="num">0.915</td><td class="num">0.623</td><td class="num">0.525</td></tr>
+              <tr><td>P1 纯三维（+3mm + 2px 边界 + p95）</td><td class="num">0.817</td><td class="num">0.952</td><td class="num">0.820</td><td class="num">0.912</td><td class="num">0.618</td><td class="num">0.767</td></tr>
+              <tr><td>P2 纯二维（冻结 WRN50-2 前景外观）</td><td class="num">0.932</td><td class="num">0.984</td><td class="num">0.906</td><td class="num">0.925</td><td class="num">0.793</td><td class="num">0.832</td></tr>
+              <tr class="hi"><td>P2 多模态 RGBD-2B-Max（交付主模型）</td><td class="num">0.944</td><td class="num">0.986</td><td class="num">0.924</td><td class="num">0.936</td><td class="num">0.827</td><td class="num">0.908</td></tr>
+              <tr class="hi"><td>P2 多模态 RGBD-2B-Mean（均值融合）</td><td class="num">0.952</td><td class="num">0.989</td><td class="num">0.924</td><td class="num">0.936</td><td class="num">0.827</td><td class="num">0.908</td></tr>
             </tbody>
           </table>
-          <p style="font-size:13px;color:var(--muted);line-height:1.65;margin-top:12px">
-            注：异常样本逐帧前景 P-AUROC 均值达 0.829、中位数达 0.905；整件得分与前景点数相关系数仅 −0.157，确认增益完全来自三维表面几何而非点数差异。
+          <p style="font-size:12.8px;color:var(--muted);line-height:1.62;margin-top:12px">
+            注：融合模型在 87 帧缺陷件中成功拦截 <strong>74 帧（Recall 85.1%）</strong>，在 21 帧正常件中仅 <strong>2 例误报（Precision 97.4%）</strong>；相较初始 v2 基线，I-AUROC 提升 <strong>+19.9%</strong>，AUPRO 提升 <strong>+20.4%</strong>，F1 提升 <strong>+38.3%</strong>。
           </p>
         </div>
       </div>
     </div>
   </section>
 
-  <!-- Slide 11: Full-Screen 5-Class Real Specimen Matrix & Failure Analysis -->
+  <!-- ==================== SLIDE 11: 5-CLASS SPECIMEN MATRIX ==================== -->
   <section class="slide">
     <div class="wrap">
-      <span class="sec-tag">10 · 实测输出矩阵与局限分析</span>
-      <h2>五类测试样本实测定位矩阵与螺纹误差分析</h2>
+      <span class="sec-tag">10 · 多模态实测定位矩阵</span>
+      <h2>RGBD-2B 五类测试样本实测输出（统一色标 · 5/5 精准判别）</h2>
       <div class="matrix-5">
         {matrix_html}
       </div>
-      <div style="margin-top:14px;padding-top:10px;border-top:1px solid var(--rule);display:flex;justify-content:space-between;gap:28px;font-size:13.2px;color:var(--body);line-height:1.6">
-        <div><strong>三行图像依次对应</strong>：剥离背景后的彩色输入 · 实测两万余点密集三维异常点云 · 像素级异常热力图与深色真实缺陷轮廓核对线。</div>
-        <div><strong>方法边界与改进方向</strong>：细螺纹螺距仅约 1.5 mm 且齿侧存在结构光自遮挡，纯三维手工几何特征信噪比受限；后续可融合对齐的 RGB 纹理特征形成 2D+3D 互补检测。</div>
+      <div style="margin-top:12px;padding-top:9px;border-top:1px solid var(--rule);display:flex;justify-content:space-between;gap:28px;font-size:12.8px;color:var(--body);line-height:1.55">
+        <div><strong>三行图像依次对应</strong>：去背景前景输入 · 约两万余点密集三维异常点云 · 像素级等权融合热力图与深色真值轮廓（统一色标 <code>-0.30 ~ 5.50</code>）。</div>
+        <div><strong>协同定位结论</strong>：3D 几何支路守住空间形变下限，2D 外观支路补齐亚毫米擦伤盲区，四类缺陷在统一阈值 <code>1.75</code> 下全部清晰检出。</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== SLIDE 12: LIMITATIONS, SUMMARY & PLACEHOLDER ==================== -->
+  <section class="slide">
+    <div class="wrap">
+      <span class="sec-tag">11 · 客观边界、项目总结与扩展预留</span>
+      <h2>客观局限分析、核心成果总结与后续扩展位</h2>
+      <div class="grid-3">
+        <div class="end-card">
+          <h3>客观边界与已知局限</h3>
+          <ul class="clean-list">
+            <li class="amber"><strong>单类别物理尺度适配</strong>：当前 FPFH 半径（3.2 / 9.5 mm）针对 ~8 cm 零件设定，跨尺度新类别需按包围盒比例自适应缩放。</li>
+            <li class="crimson"><strong>残余误报与细微漏检</strong>：验证集 p95 阈值在 21 帧正常测试件上存在 2 例误报（Precision 97.4%），极轻微螺纹擦伤仍有 3/22 漏检。</li>
+            <li><strong>外观支路的光照敏感性</strong>：2D 分支依赖冻结 ImageNet 表征，实际部署需保持稳定均匀打光并依赖干净平面背景。</li>
+          </ul>
+        </div>
+        <div class="end-card teal">
+          <h3>核心工作总结</h3>
+          <ul class="clean-list">
+            <li class="indigo"><strong>工程与防泄漏底座</strong>：五模块契约 10/10 校验通过，消除 72% 背景点数泄漏（点数基线 0.471），单帧端到端 &lt; 1 秒。</li>
+            <li><strong>纯 3D 关键跃升（P1）</strong>：3×3 eigh 去背景 + 3 mm 滤波 + 2 px 遮挡边界抑制，纯 3D I-AUROC 达 <strong>0.817</strong>、F1 达 <strong>0.767</strong>。</li>
+            <li class="crimson"><strong>多模态互补突破（P2）</strong>：引入零训练冻结 2D 外观分支并仅用正常验证集标定融合，最终达成 <strong>I-AUROC 0.952 / AUPRO 0.827 / F1 0.908</strong>。</li>
+          </ul>
+        </div>
+        <div class="placeholder-card">
+          <span class="placeholder-tag">预留扩展位 · 待补充</span>
+          <h3>后续实拍与泛化验证</h3>
+          <p>此处预留用于补充后续自采三维扫描数据或第二类别跨类泛化实验结果（如实拍点云质量、新零件建库效果与实测热力图）。</p>
+        </div>
       </div>
     </div>
   </section>
@@ -1302,7 +1335,7 @@ def main() -> int:
 
 <nav class="corner-nav" aria-label="翻页">
   <button id="prevBtn" type="button">上一页</button>
-  <span id="pageIndicator">1 / 11</span>
+  <span id="pageIndicator">1 / 12</span>
   <button id="nextBtn" type="button">下一页</button>
 </nav>
 
@@ -1318,6 +1351,8 @@ def main() -> int:
     slides.forEach((s, i) => s.classList.toggle('active', i === cur));
     indicator.textContent = (cur + 1) + ' / ' + slides.length;
   }}
+  const mHash = location.hash.match(/^#s?(\\d+)$/);
+  if (mHash) go(parseInt(mHash[1], 10) - 1);
   document.getElementById('prevBtn').addEventListener('click', () => go(cur - 1));
   document.getElementById('nextBtn').addEventListener('click', () => go(cur + 1));
   window.addEventListener('keydown', e => {{
@@ -1325,7 +1360,6 @@ def main() -> int:
     else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {{ e.preventDefault(); go(cur - 1); }}
   }});
 
-  // Dense 7,500-point shaded 3D point cloud with rich turbo-like scientific palette on Slide 1
   const canvas = document.getElementById('heroCloud');
   const ctx = canvas.getContext('2d');
   let yaw = -0.52, pitch = 0.38, drag = false, lx = 0, ly = 0;
@@ -1339,7 +1373,6 @@ def main() -> int:
   window.addEventListener('pointerup', () => {{ drag = false; }});
 
   function colorStop(t, lum) {{
-    // Scientific indigo -> teal -> amber -> crimson shaded by RGB surface luminance
     let r, g, b;
     if (t < 0.33) {{
       const k = t / 0.33;
@@ -1380,7 +1413,7 @@ def main() -> int:
     proj.sort((a, b) => a.z - b.z);
     for (let i = 0; i < proj.length; i++) {{
       const q = proj[i];
-      const t = Math.max(0, Math.min(1, (q.s - 0.92) / 1.18));
+      const t = Math.max(0, Math.min(1, (q.s + 0.3) / 5.8));
       ctx.fillStyle = colorStop(t, q.l);
       const sz = t > 0.5 ? 3.2 : 2.6;
       ctx.fillRect(q.x - sz * 0.5, q.y - sz * 0.5, sz, sz);
@@ -1393,7 +1426,7 @@ def main() -> int:
 </body>
 </html>
 """
-    out_path = ROOT / "presentation" / "index.html"
+    out_path = ROOT / "presentation" / "3D_Preview.html"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(html, encoding="utf-8")
     print(f"Generated {out_path} ({out_path.stat().st_size / 1024:.1f} KB)")

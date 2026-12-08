@@ -119,7 +119,7 @@ class FeatureConfig:
             return f"fpfh-v1-{token}"
 
         identity = dict(config=asdict(self), open3d=open3d.__version__,
-                        numpy=np.__version__, scipy=scipy.__version__)
+                        numpy=np.__version__.split(".")[0], scipy=scipy.__version__.split(".")[0])
         token = sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:20]
         return f"fpfh-v2-{token}"
 
