@@ -27,6 +27,8 @@ def main() -> int:
         child.add_argument("--category", default="cable_gland")
         child.add_argument("--unit", choices=("m", "mm"), required=True)
         child.add_argument("--out", type=Path, required=True)
+        child.add_argument("--keep-background", action="store_true",
+                           help="Use legacy v1 raw cloud without tabletop plane removal")
         if command == "inspect":
             child.add_argument("--metadata-only", action="store_true",
                                help="List pairs but skip decoding and per-frame checks")
@@ -51,7 +53,7 @@ def main() -> int:
                               rgb=scan.rgb_path.relative_to(args.root).as_posix())
                 if not args.metadata_only:
                     try:
-                        s = load_sample(scan, args.unit)
+                        s = load_sample(scan, args.unit, foreground=not args.keep_background)
                         record.update(image_shape=s.image_shape, valid_points=len(s.points),
                                       preprocess_id=s.preprocess_id,
                                       xyz_min_m=s.points.min(axis=0).tolist(),
@@ -68,7 +70,7 @@ def main() -> int:
         if issues:
             raise ValueError(f"{len(issues)} pairing/split issue(s); run inspect: {issues[0]}")
         if args.command == "pilot":
-            report = run_pilot(scans, args.unit, args.limit)
+            report = run_pilot(scans, args.unit, args.limit, foreground=not args.keep_background)
             write_json(args.out, report)
             for row in report["trials"]:
                 print(f"radius={row['config']['fpfh_radius_m']:.6g} m | "
@@ -83,7 +85,7 @@ def main() -> int:
             matches = [s for s in scans if (s.split, s.group) == (args.split, args.group)]
         if not matches:
             raise ValueError("No matching sample; run inspect to list IDs and groups")
-        sample = load_sample(matches[0], args.unit)
+        sample = load_sample(matches[0], args.unit, foreground=not args.keep_background)
         config = FeatureConfig(args.method, args.normal_radius_m, args.fpfh_radius_m)
         start = perf_counter()
         result, hit = cached_features(sample, config, args.cache_dir)
