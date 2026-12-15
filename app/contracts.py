@@ -163,8 +163,10 @@ class Prediction:
                 raise ContractError("prediction_valid_mask 形状必须等于 image_shape")
             if self.sample_id != sample.sample_id:
                 raise ContractError("sample_id 不匹配")
-        if not np.isfinite(self.image_score):
-            raise ContractError("image_score 必须是有限数值")
+        if self.status == "ok" and not np.isfinite(self.image_score):
+            raise ContractError("status=='ok' 时 image_score 必须是有限数值")
+        if self.status == "no_valid_features" and self.prediction_valid_mask.any():
+            raise ContractError("status=='no_valid_features' 时 prediction_valid_mask 应全为 False")
         return self
 
     def summary(self) -> dict:

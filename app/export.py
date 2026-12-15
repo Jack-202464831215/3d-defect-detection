@@ -1,8 +1,4 @@
-"""结果导出：HTML 索引页 + CSV 汇总 + run_meta.json。
-
-设计目标：不依赖任何 Web 服务，双击 index.html 即可演示 ——
-所有图片以 base64 内嵌，拷到 U 盘、发到微信都能直接打开。
-"""
+"""结果导出：人文学术风离线 HTML 浏览页 + CSV 汇总 + run_meta.json。"""
 from __future__ import annotations
 
 import base64
@@ -36,58 +32,120 @@ def write_html(path: str, items: List[Dict], meta: Dict) -> None:
     """items: [{"sample_id","category","image_score","status","png_b64","gt"(可选)}]"""
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     is_mock = meta.get("is_mock", False)
-    warn = ('<div class="warn">⚠ 当前页面使用<b>模拟模块</b>生成的数据，'
-            '仅用于接口联调与界面开发，正式演示前必须替换为真实模块输出。</div>'
-            if is_mock else "")
+    warn = (
+        '<p class="mock-note">当前页面由模拟数据生成，仅用于接口核对，不代表真实检测结果。</p>'
+        if is_mock else ""
+    )
 
-    cards = []
+    plates = []
     for it in items:
         gt = it.get("gt")
-        gt_badge = ""
-        if gt:
-            gt_badge = f'<span class="badge gt">{html.escape(str(gt))}</span>'
-        cards.append(f"""
-        <div class="card">
-          <div class="cap"><b>{html.escape(it['sample_id'])}</b>
-            <span class="badge">{html.escape(it['category'])}</span>{gt_badge}
-            <span class="score">分数 {it['image_score']:.4f}</span>
-          </div>
+        gt_txt = f" · 对照类别：{html.escape(str(gt))}" if gt else ""
+        plates.append(f"""
+        <article class="specimen">
+          <header class="spec-head">
+            <span class="spec-id">{html.escape(it['sample_id'])}{gt_txt}</span>
+            <span class="spec-score">异常分值 {it['image_score']:.4f}</span>
+          </header>
           <img src="{it['png_b64']}" alt="{html.escape(it['sample_id'])}">
-          <div class="stat">{html.escape(it['status'])}</div>
-        </div>""")
+        </article>""")
 
     table_rows = "".join(
-        f"<tr><td>{html.escape(it['sample_id'])}</td><td>{html.escape(it['category'])}</td>"
-        f"<td>{it['image_score']:.4f}</td><td>{html.escape(it['status'])}</td></tr>"
-        for it in items)
+        f"<tr><td>{html.escape(it['sample_id'])}</td>"
+        f"<td>{html.escape(str(it.get('gt') or '—'))}</td>"
+        f"<td class='num'>{it['image_score']:.4f}</td>"
+        f"<td>{html.escape(it['status'])}</td></tr>"
+        for it in items
+    )
 
-    doc = f"""<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">
-<title>3D 缺陷检测 · 结果浏览</title>
+    doc = f"""<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
+<title>三维表面异常检测 · 样本浏览</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,400&family=Noto+Serif+SC:wght@400;500&family=Noto+Sans+SC:wght@400;500&display=swap" rel="stylesheet">
 <style>
- body{{font-family:"Microsoft YaHei",system-ui,sans-serif;margin:24px;background:#f5f6f8;color:#222}}
- h1{{font-size:20px;margin:0 0 6px}} .meta{{color:#666;font-size:13px;margin-bottom:14px}}
- .warn{{background:#fff4e5;border-left:4px solid #f0a020;padding:10px 14px;margin:12px 0;
-        border-radius:4px;font-size:14px}}
- .grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(560px,1fr));gap:16px}}
- .card{{background:#fff;border-radius:8px;padding:10px;box-shadow:0 1px 4px rgba(0,0,0,.08)}}
- .card img{{width:100%;display:block;border-radius:4px}}
- .cap{{font-size:13px;margin-bottom:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}}
- .badge{{background:#e8eef7;color:#2b5c9b;border-radius:10px;padding:1px 8px;font-size:12px}}
- .badge.gt{{background:#fdecea;color:#b3261e}}
- .score{{margin-left:auto;color:#333;font-weight:600}}
- .stat{{font-size:12px;color:#777;margin-top:4px}}
- table{{border-collapse:collapse;margin-top:20px;background:#fff;font-size:13px}}
- th,td{{border:1px solid #e3e3e3;padding:6px 12px;text-align:left}}
- th{{background:#eef1f5}}
+  body {{
+    font-family: 'Noto Sans SC', "Microsoft YaHei", system-ui, sans-serif;
+    margin: 0;
+    padding: 56px 7vw 80px;
+    background: #F7F5F0;
+    color: #22211E;
+    -webkit-font-smoothing: antialiased;
+  }}
+  .container {{ max-width: 1180px; margin: 0 auto; }}
+  h1, h2 {{
+    font-family: 'Newsreader', 'Noto Serif SC', "Songti SC", serif;
+    font-weight: 400;
+    margin: 0 0 10px;
+  }}
+  h1 {{ font-size: 30px; }}
+  h2 {{ font-size: 21px; margin-top: 56px; margin-bottom: 16px; }}
+  .sub {{
+    color: #6E6A63;
+    font-size: 14px;
+    padding-bottom: 24px;
+    border-bottom: 1px solid #DFDBD2;
+    margin-bottom: 36px;
+  }}
+  .mock-note {{
+    color: #C43C29;
+    font-size: 14px;
+    margin-bottom: 28px;
+  }}
+  .stack {{ display: grid; gap: 40px; }}
+  .specimen {{
+    padding-bottom: 32px;
+    border-bottom: 1px solid #DFDBD2;
+  }}
+  .spec-head {{
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    margin-bottom: 12px;
+    font-size: 14px;
+    color: #666159;
+  }}
+  .spec-id {{ font-family: 'Noto Serif SC', serif; color: #22211E; font-size: 15.5px; }}
+  .spec-score {{ font-family: 'Newsreader', Georgia, serif; font-size: 16px; color: #22211E; }}
+  .specimen img {{
+    width: 100%;
+    display: block;
+    mix-blend-mode: multiply;
+  }}
+  table {{
+    width: 100%;
+    border-collapse: collapse;
+    border-top: 1.5px solid #22211E;
+    border-bottom: 1.5px solid #22211E;
+    font-size: 14.5px;
+    font-variant-numeric: tabular-nums;
+  }}
+  th {{
+    font-family: 'Noto Serif SC', serif;
+    font-weight: 500;
+    text-align: left;
+    padding: 11px 10px;
+    border-bottom: 1px solid #22211E;
+  }}
+  td {{
+    padding: 10px;
+    color: #666159;
+    border-bottom: 1px solid #DFDBD2;
+  }}
+  tr:last-child td {{ border-bottom: none; }}
+  .num {{ text-align: right; font-family: 'Newsreader', Georgia, serif; font-size: 16px; color: #22211E; }}
 </style></head><body>
-<h1>3D 缺陷检测 · 结果浏览</h1>
-<div class="meta">模型 {html.escape(str(meta.get('model_id','—')))} ·
- 样本 {len(items)} 个 · 生成时间 {html.escape(str(meta.get('time','—')))} ·
- 色标上限 {meta.get('vmax', 0):.4f}（全页统一）</div>
-{warn}
-<div class="grid">{''.join(cards)}</div>
-<h2 style="font-size:16px;margin-top:26px">汇总表</h2>
-<table><tr><th>样本</th><th>类别</th><th>物体分数</th><th>状态</th></tr>{table_rows}</table>
+<div class="container">
+  <h1>三维表面异常检测 · 样本记录</h1>
+  <div class="sub">模型标识 {html.escape(str(meta.get('model_id','—')))} &nbsp;·&nbsp; 共 {len(items)} 件扫描样本 &nbsp;·&nbsp; 全页统一色标 {meta.get('vmin', 0):.4f} – {meta.get('vmax', 0):.4f}</div>
+  {warn}
+  <div class="stack">{''.join(plates)}</div>
+  <h2>结果汇总</h2>
+  <table>
+    <thead><tr><th>样本编号</th><th>真实类别</th><th class="num">整件异常分值</th><th>运行状态</th></tr></thead>
+    <tbody>{table_rows}</tbody>
+  </table>
+</div>
 </body></html>"""
     with open(path, "w", encoding="utf-8") as f:
         f.write(doc)
@@ -105,15 +163,20 @@ def collect_row(sample: Sample, pred: Prediction, gt: Optional[str] = None) -> D
     return row
 
 
-def compute_vmax(preds: List[Prediction], percentile: float = 99.0) -> float:
-    """全页统一色标上限：取所有样本点级分数的 99 分位。"""
-    vals = [p.point_scores for p in preds if p is not None and p.status == "ok"]
-    if not vals:
-        return 1.0
-    allv = np.concatenate([v[np.isfinite(v)] for v in vals if len(v)])
-    if allv.size == 0:
-        return 1.0
-    return float(np.percentile(allv, percentile)) or 1.0
+def compute_score_range(preds: List[Prediction], percentile: float = 99.5) -> tuple[float, float]:
+    scores = [p.point_scores[np.isfinite(p.point_scores)] for p in preds
+              if p is not None and p.status == "ok"]
+    vals = np.concatenate(scores) if scores else np.empty(0)
+    if not vals.size:
+        return 0.0, 1.0
+    vmin, vmax = map(float, np.percentile(vals, [50, percentile]))
+    if vmax <= vmin + 1e-6:
+        vmin = 0.0
+    return vmin, vmax if vmax > vmin + 1e-6 else 1.0
+
+
+def compute_vmax(preds: List[Prediction], percentile: float = 99.5) -> float:
+    return compute_score_range(preds, percentile)[1]
 
 
 def write_meta(path: str, meta: Dict) -> None:

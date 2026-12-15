@@ -1,0 +1,296 @@
+{
+  "category": "cable_gland",
+  "device": "mps:0",
+  "seconds": 179.49458170800062,
+  "main": "RGBD-2B-Max",
+  "results": {
+    "FPFH-v2.1": {
+      "image": {
+        "n_samples": 108,
+        "n_valid": 108,
+        "i_auroc": 0.8171866447728517,
+        "i_ap": 0.952487383690497,
+        "point_count_auroc_neg": 0.471264367816092,
+        "point_count_auroc_pos": 0.5287356321839081,
+        "score_npoints_corr": -0.11214699246035295
+      },
+      "pixel": {
+        "p_auroc_fg": 0.8202300567967581,
+        "p_auroc_full": 0.9116514745595596,
+        "per_frame_p_auroc_mean": 0.8323238716102825,
+        "per_frame_p_auroc_median": 0.8898008840935945,
+        "aupro_30_fg": 0.6175792810293
+      },
+      "threshold": {
+        "category": "cable_gland",
+        "model_id": "0f8c09618bab0a06673a9987",
+        "rule": "p95 on validation/good; pixel=p99.5",
+        "n_validation_frames": 23,
+        "image_threshold": 1.3583760142326355,
+        "pixel_threshold": 1.2942796063423154,
+        "validation_stats": {
+          "mean": 1.2603819629420405,
+          "std": 0.06990459289056764,
+          "min": 1.099625587463379,
+          "max": 1.389498233795166,
+          "p95": 1.3583760142326355,
+          "median": 1.2691105604171753,
+          "mad_sigma": 0.048945406794548035,
+          "mean_plus_2.5std": 1.4351434451684595,
+          "val_false_positive_rate": 0.08695652173913043
+        }
+      },
+      "decisions": {
+        "image_threshold": 1.3583760142326355,
+        "accuracy": 0.6851851851851852,
+        "precision": 0.9491525423728814,
+        "recall": 0.6436781609195402,
+        "f1": 0.7671232876712328,
+        "normal_pass_rate": 0.8571428571428571,
+        "tp": 56,
+        "tn": 18,
+        "fp": 3,
+        "fn": 31
+      },
+      "per_defect": {
+        "bent": {
+          "auroc": 1.0,
+          "hits": 21,
+          "n": 21
+        },
+        "cut": {
+          "auroc": 0.8354978354978355,
+          "hits": 14,
+          "n": 22
+        },
+        "hole": {
+          "auroc": 0.8268398268398269,
+          "hits": 15,
+          "n": 22
+        },
+        "thread": {
+          "auroc": 0.6147186147186148,
+          "hits": 6,
+          "n": 22
+        }
+      },
+      "mean_ms": 573.232947148241
+    },
+    "RGB-2B": {
+      "image": {
+        "n_samples": 108,
+        "n_valid": 108,
+        "i_auroc": 0.9315818281335523,
+        "i_ap": 0.9839859202650002,
+        "point_count_auroc_neg": 0.471264367816092,
+        "point_count_auroc_pos": 0.5287356321839081,
+        "score_npoints_corr": 0.08611682258572859
+      },
+      "pixel": {
+        "p_auroc_fg": 0.9056336422194292,
+        "p_auroc_full": 0.9253287716861334,
+        "per_frame_p_auroc_mean": 0.929755734358196,
+        "per_frame_p_auroc_median": 0.987634271255307,
+        "aupro_30_fg": 0.7932448100493235
+      },
+      "threshold": {
+        "category": "cable_gland",
+        "model_id": "051c490280f247ad92263007",
+        "rule": "p95 on validation/good; pixel=p99.5",
+        "n_validation_frames": 23,
+        "image_threshold": 1.2861973524093628,
+        "pixel_threshold": 1.2081001108884812,
+        "validation_stats": {
+          "mean": 1.1207226773966914,
+          "std": 0.09440557251997005,
+          "min": 0.9751317501068115,
+          "max": 1.295433759689331,
+          "p95": 1.2861973524093628,
+          "median": 1.09567129611969,
+          "mad_sigma": 0.05975515987873077,
+          "mean_plus_2.5std": 1.3567366086966166,
+          "val_false_positive_rate": 0.08695652173913043
+        }
+      },
+      "decisions": {
+        "image_threshold": 1.2861973524093628,
+        "accuracy": 0.7685185185185185,
+        "precision": 1.0,
+        "recall": 0.7126436781609196,
+        "f1": 0.8322147651006712,
+        "normal_pass_rate": 1.0,
+        "tp": 62,
+        "tn": 21,
+        "fp": 0,
+        "fn": 25
+      },
+      "per_defect": {
+        "bent": {
+          "auroc": 0.81859410430839,
+          "hits": 11,
+          "n": 21
+        },
+        "cut": {
+          "auroc": 0.9523809523809523,
+          "hits": 16,
+          "n": 22
+        },
+        "hole": {
+          "auroc": 0.9675324675324675,
+          "hits": 16,
+          "n": 22
+        },
+        "thread": {
+          "auroc": 0.9826839826839827,
+          "hits": 19,
+          "n": 22
+        }
+      },
+      "mean_ms": 386.2200968612881
+    },
+    "RGBD-2B-Mean": {
+      "image": {
+        "n_samples": 108,
+        "n_valid": 108,
+        "i_auroc": 0.9518336070060208,
+        "i_ap": 0.9888478450928583,
+        "point_count_auroc_neg": 0.471264367816092,
+        "point_count_auroc_pos": 0.5287356321839081,
+        "score_npoints_corr": -0.07740498634849079
+      },
+      "pixel": {
+        "p_auroc_fg": 0.9237114385442173,
+        "p_auroc_full": 0.9354951970658981,
+        "per_frame_p_auroc_mean": 0.9361392520563006,
+        "per_frame_p_auroc_median": 0.9803479128371902,
+        "aupro_30_fg": 0.8274837024831643
+      },
+      "threshold": {
+        "category": "cable_gland",
+        "model_id": "48a331aab33c3d7210e53bc6",
+        "rule": "p95 on validation/good; pixel=p99.5",
+        "n_validation_frames": 23,
+        "image_threshold": 1.1583682604871783,
+        "pixel_threshold": 2.444094674587247,
+        "validation_stats": {
+          "mean": -4.730515496228928e-16,
+          "std": 0.8474248228546295,
+          "min": -1.594166785334586,
+          "max": 1.8488396667217901,
+          "p95": 1.1583682604871783,
+          "median": 0.08606514649092928,
+          "mad_sigma": 0.8135448173330709,
+          "mean_plus_2.5std": 2.118562057136573,
+          "val_false_positive_rate": 0.08695652173913043
+        }
+      },
+      "decisions": {
+        "image_threshold": 1.1583682604871783,
+        "accuracy": 0.8611111111111112,
+        "precision": 0.9736842105263158,
+        "recall": 0.8505747126436781,
+        "f1": 0.9079754601226995,
+        "normal_pass_rate": 0.9047619047619048,
+        "tp": 74,
+        "tn": 19,
+        "fp": 2,
+        "fn": 13
+      },
+      "per_defect": {
+        "bent": {
+          "auroc": 1.0,
+          "hits": 21,
+          "n": 21
+        },
+        "cut": {
+          "auroc": 0.9458874458874458,
+          "hits": 19,
+          "n": 22
+        },
+        "hole": {
+          "auroc": 0.9372294372294372,
+          "hits": 18,
+          "n": 22
+        },
+        "thread": {
+          "auroc": 0.9264069264069263,
+          "hits": 16,
+          "n": 22
+        }
+      },
+      "mean_ms": 926.6244664677541
+    },
+    "RGBD-2B-Max": {
+      "image": {
+        "n_samples": 108,
+        "n_valid": 108,
+        "i_auroc": 0.9436234263820471,
+        "i_ap": 0.9861397273085684,
+        "point_count_auroc_neg": 0.471264367816092,
+        "point_count_auroc_pos": 0.5287356321839081,
+        "score_npoints_corr": -0.11101477637222106
+      },
+      "pixel": {
+        "p_auroc_fg": 0.9237114385442173,
+        "p_auroc_full": 0.9354951970658981,
+        "per_frame_p_auroc_mean": 0.9361392520563006,
+        "per_frame_p_auroc_median": 0.9803479128371902,
+        "aupro_30_fg": 0.8274837024831643
+      },
+      "threshold": {
+        "category": "cable_gland",
+        "model_id": "19f044f143304d83772c385c",
+        "rule": "p95 on validation/good; pixel=p99.5",
+        "n_validation_frames": 23,
+        "image_threshold": 1.7528062231460728,
+        "pixel_threshold": 2.444094674587247,
+        "validation_stats": {
+          "mean": 0.45730437085871406,
+          "std": 0.8872180323704556,
+          "min": -1.3329762084616872,
+          "max": 1.8506437451632658,
+          "p95": 1.7528062231460728,
+          "median": 0.4841059079605714,
+          "mad_sigma": 0.9735121154880543,
+          "mean_plus_2.5std": 2.6753494517848533,
+          "val_false_positive_rate": 0.08695652173913043
+        }
+      },
+      "decisions": {
+        "image_threshold": 1.7528062231460728,
+        "accuracy": 0.8611111111111112,
+        "precision": 0.9736842105263158,
+        "recall": 0.8505747126436781,
+        "f1": 0.9079754601226995,
+        "normal_pass_rate": 0.9047619047619048,
+        "tp": 74,
+        "tn": 19,
+        "fp": 2,
+        "fn": 13
+      },
+      "per_defect": {
+        "bent": {
+          "auroc": 1.0,
+          "hits": 21,
+          "n": 21
+        },
+        "cut": {
+          "auroc": 0.9155844155844156,
+          "hits": 17,
+          "n": 22
+        },
+        "hole": {
+          "auroc": 0.9242424242424242,
+          "hits": 17,
+          "n": 22
+        },
+        "thread": {
+          "auroc": 0.9372294372294372,
+          "hits": 19,
+          "n": 22
+        }
+      },
+      "mean_ms": 926.6244664677541
+    }
+  }
+}

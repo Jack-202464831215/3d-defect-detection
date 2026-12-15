@@ -1,5 +1,6 @@
 # Python
 __pycache__/
+.pytest_cache/
 *.py[cod]
 *$py.class
 *.so
@@ -43,8 +44,10 @@ runs/
 *.npy
 *.npz
 !models/*.npz
+models/*_local*
 
-# 作业打包文件
+# 本地历史归档与作业打包文件
+/_archive/
 handoff/
 *handoff*.zip
 B_part.zip

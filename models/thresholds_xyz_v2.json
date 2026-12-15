@@ -1,0 +1,19 @@
+{
+  "category": "cable_gland",
+  "model_id": "8aadf2db518c910743572c3a",
+  "rule": "max(p95, mean+2.5*std) on validation/good; pixel=p99.5",
+  "n_validation_frames": 23,
+  "image_threshold": 1.7785745783243776,
+  "pixel_threshold": 1.1979049932956707,
+  "validation_stats": {
+    "mean": 1.2450608481531558,
+    "std": 0.21340549206848874,
+    "min": 0.9986618757247925,
+    "max": 1.8095104694366455,
+    "p95": 1.684411108493805,
+    "median": 1.2317562103271484,
+    "mad_sigma": 0.20642860300540922,
+    "mean_plus_2.5std": 1.7785745783243776,
+    "val_false_positive_rate": 0.043478260869565216
+  }
+}
