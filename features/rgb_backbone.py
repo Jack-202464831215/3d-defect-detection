@@ -64,3 +64,38 @@ def extract_rgb(sample):
         sample.sample_id,
         sample.preprocess_id,
     )
+
+
+GRID_STRIDE = 8
+GRID_FEATURE_ID = "rgb-wrn50_2-imagenet1k-v1-layer23-avg3-gaussian128-seed42-grid8-v1"
+
+
+def rgb_feature_grid(rgb: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """Same WRN50 layer2+3 descriptor as `extract_rgb`, kept on its native 1/8 grid.
+
+    Used by the fixed-station detector, which works on a pose/scale-normalised canvas: no
+    per-pixel upsampling (which only duplicated features 64x) and no contract coupling to
+    the original pixel grid. Returns float32 (H/8, W/8, 128), L2-normalised per cell.
+    """
+    import torch
+    from torch.nn import functional as F
+
+    net, proj = backbone()
+    img = np.where(mask[..., None], rgb, 0).astype(np.float32) / 255.0
+
+    def forward(device):
+        x = torch.from_numpy(img).to(device).permute(2, 0, 1)[None]
+        x = (x - x.new_tensor([0.485, 0.456, 0.406])[None, :, None, None]) / x.new_tensor(
+            [0.229, 0.224, 0.225])[None, :, None, None]
+        mid = net[:6](x)
+        deep = F.interpolate(net[6](mid), size=mid.shape[-2:], mode="bilinear", align_corners=False)
+        pooled = F.avg_pool2d(torch.cat((mid, deep), 1), 3, 1, 1)
+        out = F.normalize(F.conv2d(pooled, proj.to(device)), dim=1)
+        return out[0].permute(1, 2, 0).contiguous().cpu().numpy().astype(np.float32)
+
+    with torch.inference_mode():
+        try:
+            return forward(next(net.parameters()).device)
+        except NotImplementedError:
+            net.cpu()
+            return forward("cpu")

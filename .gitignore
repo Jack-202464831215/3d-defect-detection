@@ -28,6 +28,7 @@ desktop.ini
 # 数据集（体积大，且受 CC BY-NC-SA 4.0 约束，不得入库）
 data/*
 !data/README.md
+yellow_data/
 *.tar.xz
 *.zip
 *.rar
@@ -35,6 +36,7 @@ data/*
 
 # 运行产物
 outputs/
+Log/
 !models/
 runs/
 *.log
@@ -44,6 +46,7 @@ runs/
 *.npy
 *.npz
 !models/*.npz
+!models/gland_side/*.npz
 models/*_local*
 
 # 本地历史归档与作业打包文件

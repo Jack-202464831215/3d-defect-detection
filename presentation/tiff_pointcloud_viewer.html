@@ -1,0 +1,725 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>TIFF 3D 点云浏览器预览器（纯前端零依赖）</title>
+<style>
+  :root {
+    --bg: #0f131a;
+    --panel: #161c26;
+    --border: #273142;
+    --text: #e6edf7;
+    --muted: #8b9bb4;
+    --accent: #38bdf8;
+    --accent-2: #f59e0b;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+    font-size: 13px;
+  }
+  .layout {
+    display: grid;
+    grid-template-columns: 1fr 310px;
+    grid-template-rows: 48px 1fr;
+    height: 100vh;
+  }
+  header {
+    grid-column: 1 / -1;
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 16px;
+    background: var(--panel); border-bottom: 1px solid var(--border);
+  }
+  header .title { font-weight: 600; font-size: 14px; display: flex; align-items: center; gap: 10px; }
+  header .badge {
+    font-size: 11px; padding: 2px 8px; border-radius: 999px;
+    background: rgba(56, 189, 248, 0.14); color: var(--accent); border: 1px solid rgba(56, 189, 248, 0.35);
+  }
+  header .actions { display: flex; gap: 8px; align-items: center; }
+  button, .file-btn {
+    background: #1f2937; color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 12px;
+    transition: background .15s, border-color .15s;
+  }
+  button:hover, .file-btn:hover { background: #293548; border-color: var(--accent); }
+  button.primary, .file-btn.primary {
+    background: #0284c7; border-color: #38bdf8; color: #fff; font-weight: 500;
+  }
+  button.primary:hover, .file-btn.primary:hover { background: #0369a1; }
+  .viewport {
+    position: relative; overflow: hidden; background: radial-gradient(circle at center, #18202c 0%, #0b0e14 100%);
+  }
+  #glCanvas { width: 100%; height: 100%; display: block; cursor: grab; }
+  #glCanvas:active { cursor: grabbing; }
+  .drop-overlay {
+    position: absolute; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 12px;
+    background: rgba(11, 14, 20, 0.78); backdrop-filter: blur(4px);
+    transition: opacity .2s; text-align: center; padding: 24px;
+  }
+  .drop-overlay.hidden { opacity: 0; pointer-events: none; }
+  .drop-box {
+    border: 2px dashed #3b4b63; border-radius: 14px; padding: 36px 44px; max-width: 480px;
+    background: rgba(22, 28, 38, 0.85);
+  }
+  .drop-overlay.dragover .drop-box { border-color: var(--accent); background: rgba(2, 132, 199, 0.15); }
+  .drop-box h2 { margin: 0 0 8px; font-size: 17px; }
+  .drop-box p { margin: 4px 0; color: var(--muted); line-height: 1.6; }
+  .hud {
+    position: absolute; left: 12px; bottom: 12px;
+    background: rgba(15, 19, 26, 0.78); border: 1px solid var(--border);
+    border-radius: 8px; padding: 6px 10px; font-size: 11px; color: var(--muted);
+    pointer-events: none;
+  }
+  aside {
+    background: var(--panel); border-left: 1px solid var(--border);
+    padding: 14px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px;
+  }
+  .section { border-bottom: 1px solid var(--border); padding-bottom: 12px; }
+  .section:last-child { border-bottom: none; }
+  .section h3 { margin: 0 0 10px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .ctrl-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+  .ctrl-row label { color: var(--text); font-size: 12px; }
+  select, input[type="range"] { accent-color: var(--accent); }
+  select {
+    background: #0f131a; color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 4px 8px; font-size: 12px;
+  }
+  .preview-wrap { position: relative; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: #0a0d12; }
+  #depthCanvas { width: 100%; display: block; image-rendering: pixelated; cursor: crosshair; }
+  .probe {
+    margin-top: 6px; font-family: ui-monospace, Consolas, monospace; font-size: 11px;
+    color: var(--accent); min-height: 16px;
+  }
+  .stats { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; font-size: 12px; }
+  .stats .k { color: var(--muted); }
+  .stats .v { text-align: right; font-family: ui-monospace, Consolas, monospace; color: var(--text); }
+  .error-banner {
+    display: none; background: rgba(239, 68, 68, 0.16); border: 1px solid rgba(239, 68, 68, 0.5);
+    color: #fca5a5; padding: 8px 10px; border-radius: 8px; font-size: 12px; line-height: 1.5;
+  }
+  .error-banner.show { display: block; }
+</style>
+</head>
+<body>
+<div class="layout">
+  <header>
+    <div class="title">
+      <span>TIFF 3D 点云预览器</span>
+      <span class="badge">纯前端零依赖 · WebGL + 原生 Float32 TIFF 解码</span>
+    </div>
+    <div class="actions">
+      <label class="file-btn primary">
+        📂 打开 .tiff（可同时多选 .png 彩图）
+        <input id="fileInput" type="file" multiple accept=".tif,.tiff,.png,.jpg,.jpeg" hidden />
+      </label>
+      <button id="btnReset">重置视角</button>
+    </div>
+  </header>
+
+  <main class="viewport" id="dropZone">
+    <canvas id="glCanvas"></canvas>
+    <div class="drop-overlay" id="dropOverlay">
+      <div class="drop-box">
+        <h2>拖入 .tiff 点云文件即可 3D 预览</h2>
+        <p>支持项目标准的 <b>H×W×3 float32 XYZ TIFF</b>（MVTec / 自采点云）<br/>以及 <b>单通道 16-bit / float32 深度 TIFF</b></p>
+        <p style="font-size:12px;">💡 提示：同时拖入同帧 <b>.tiff + .png</b>，自动给三维点云贴上真实彩色！</p>
+      </div>
+    </div>
+    <div class="hud">左键拖拽：360° 旋转 · 右键拖拽：平移 · 滚轮：缩放 · 双击：复位</div>
+  </main>
+
+  <aside>
+    <div id="errBox" class="error-banner"></div>
+
+    <div class="section">
+      <h3>显示设置</h3>
+      <div class="ctrl-row">
+        <label for="colorMode">着色模式</label>
+        <select id="colorMode">
+          <option value="auto">自动（有彩图用 RGB / 否则深度伪彩）</option>
+          <option value="depth">深度伪彩 (Z Turbo)</option>
+          <option value="height">高度伪彩 (Y/高度)</option>
+          <option value="rgb">真实彩色 (需配对 PNG)</option>
+        </select>
+      </div>
+      <div class="ctrl-row">
+        <label for="ptSize">点大小 <span id="ptSizeVal">2.5</span></label>
+        <input id="ptSize" type="range" min="1" max="8" step="0.5" value="2.5" />
+      </div>
+      <div class="ctrl-row">
+        <label for="strideSel">采样密度</label>
+        <select id="strideSel">
+          <option value="1">全量 1×（最高清）</option>
+          <option value="2">隔点 2×（更流畅）</option>
+        </select>
+      </div>
+      <div class="ctrl-row">
+        <label><input id="hidePlane" type="checkbox" /> 隐藏桌面背景（仅看突出前景）</label>
+      </div>
+    </div>
+
+    <div class="section">
+      <h3>2D 深度图预览（悬停读三维坐标）</h3>
+      <div class="preview-wrap">
+        <canvas id="depthCanvas" width="280" height="280"></canvas>
+      </div>
+      <div class="probe" id="probeText">加载 TIFF 后移动鼠标读取 (X, Y, Z)</div>
+    </div>
+
+    <div class="section">
+      <h3>文件与点云信息</h3>
+      <div class="stats">
+        <div class="k">文件</div><div class="v" id="stFile">—</div>
+        <div class="k">分辨率</div><div class="v" id="stShape">—</div>
+        <div class="k">格式</div><div class="v" id="stFormat">—</div>
+        <div class="k">有效点数</div><div class="v" id="stPts">—</div>
+        <div class="k">推断单位</div><div class="v" id="stUnit">—</div>
+        <div class="k">X 跨度</div><div class="v" id="stSpanX">—</div>
+        <div class="k">Y 跨度</div><div class="v" id="stSpanY">—</div>
+        <div class="k">Z 范围</div><div class="v" id="stSpanZ">—</div>
+        <div class="k">解码耗时</div><div class="v" id="stTime">—</div>
+      </div>
+    </div>
+  </aside>
+</div>
+
+<script>
+// ============================================================================
+// 1. Minimal Zero-Dependency Native TIFF Decoder (Float32 XYZ / Uint16 Depth)
+//    Supports little/big endian, multi-strip, uncompressed (1) & deflate (8/32946).
+// ============================================================================
+async function inflateBytes(bytes) {
+  if (typeof DecompressionStream === "undefined") {
+    throw new Error("当前浏览器不支持原生 DecompressionStream，无法解压 Deflate TIFF。");
+  }
+  const ds = new DecompressionStream("deflate");
+  const writer = ds.writable.getWriter();
+  writer.write(bytes);
+  writer.close();
+  const ab = await new Response(ds.readable).arrayBuffer();
+  return new Uint8Array(ab);
+}
+
+function readTagValues(view, type, count, valOff, le) {
+  const typeSize = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 8: 2, 9: 4, 11: 4, 12: 8 }[type] || 1;
+  const totalBytes = typeSize * count;
+  const base = totalBytes <= 4 ? valOff : view.getUint32(valOff, le);
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const o = base + i * typeSize;
+    if (type === 3) out.push(view.getUint16(o, le));
+    else if (type === 4) out.push(view.getUint32(o, le));
+    else if (type === 1) out.push(view.getUint8(o));
+    else if (type === 11) out.push(view.getFloat32(o, le));
+    else if (type === 12) out.push(view.getFloat64(o, le));
+    else out.push(view.getUint32(o, le));
+  }
+  return out;
+}
+
+async function parseTiffXYZ(arrayBuffer) {
+  const view = new DataView(arrayBuffer);
+  const rawBytes = new Uint8Array(arrayBuffer);
+  const byteOrder = String.fromCharCode(view.getUint8(0), view.getUint8(1));
+  const le = byteOrder === "II";
+  if (!le && byteOrder !== "MM") throw new Error("不是有效的 TIFF 文件头（缺少 II / MM 标识）");
+  const magic = view.getUint16(2, le);
+  if (magic !== 42) throw new Error(`不支持的 TIFF 魔数: ${magic}（仅支持标准 TIFF 42）`);
+
+  const ifdOff = view.getUint32(4, le);
+  const numEntries = view.getUint16(ifdOff, le);
+  const tags = {};
+  for (let i = 0; i < numEntries; i++) {
+    const eOff = ifdOff + 2 + i * 12;
+    const tag = view.getUint16(eOff, le);
+    const type = view.getUint16(eOff + 2, le);
+    const count = view.getUint32(eOff + 4, le);
+    tags[tag] = readTagValues(view, type, count, eOff + 8, le);
+  }
+
+  const width = tags[256]?.[0];
+  const height = tags[257]?.[0];
+  const bits = tags[258] || [8];
+  const compression = tags[259]?.[0] ?? 1;
+  const stripOffsets = tags[273];
+  const samplesPerPixel = tags[277]?.[0] ?? bits.length;
+  const rowsPerStrip = tags[278]?.[0] ?? height;
+  const stripByteCounts = tags[279];
+  const planarConfig = tags[284]?.[0] ?? 1;
+  const sampleFormat = tags[339]?.[0] ?? 1; // 1=uint, 2=int, 3=float
+
+  if (!width || !height || !stripOffsets || !stripByteCounts) {
+    throw new Error("TIFF 缺少基础图像标签（暂不支持 Tiled 分块 TIFF，请使用常规 Strip TIFF）");
+  }
+  if (planarConfig !== 1) {
+    throw new Error(`暂不支持分离通道 PlanarConfiguration=${planarConfig}`);
+  }
+  if (![1, 8, 32946].includes(compression)) {
+    throw new Error(`暂不支持压缩编码 Compression=${compression}（支持未压缩或 Deflate）`);
+  }
+
+  const bytesPerSample = bits[0] / 8;
+  const expectedBytes = width * height * samplesPerPixel * bytesPerSample;
+  const fullBuf = new Uint8Array(expectedBytes);
+  let writeCursor = 0;
+
+  for (let s = 0; s < stripOffsets.length; s++) {
+    const start = stripOffsets[s];
+    const len = stripByteCounts[s];
+    let slice = rawBytes.subarray(start, start + len);
+    if (compression === 8 || compression === 32946) {
+      slice = await inflateBytes(slice);
+    }
+    const remaining = expectedBytes - writeCursor;
+    const take = Math.min(slice.length, remaining);
+    fullBuf.set(slice.subarray(0, take), writeCursor);
+    writeCursor += take;
+  }
+
+  const dv = new DataView(fullBuf.buffer, fullBuf.byteOffset, fullBuf.byteLength);
+  const nPix = width * height;
+  const xyz = new Float32Array(nPix * 3);
+  let formatLabel = "";
+
+  if (samplesPerPixel >= 3 && sampleFormat === 3 && bits[0] === 32) {
+    formatLabel = `Float32 × ${samplesPerPixel} (XYZ)`;
+    for (let i = 0; i < nPix; i++) {
+      const base = i * samplesPerPixel * 4;
+      xyz[i * 3] = dv.getFloat32(base, le);
+      xyz[i * 3 + 1] = dv.getFloat32(base + 4, le);
+      xyz[i * 3 + 2] = dv.getFloat32(base + 8, le);
+    }
+  } else if (samplesPerPixel === 1 && ((sampleFormat === 3 && bits[0] === 32) || (sampleFormat === 1 && bits[0] === 16))) {
+    // Single-channel depth map -> pinhole back-projection with default FOV
+    const isF32 = sampleFormat === 3 && bits[0] === 32;
+    formatLabel = isF32 ? "Float32 × 1 (Depth)" : "Uint16 × 1 (Depth mm)";
+    const fx = Math.max(width, height) * 0.9;
+    const cx = (width - 1) * 0.5, cy = (height - 1) * 0.5;
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const i = y * width + x;
+        const z = isF32 ? dv.getFloat32(i * 4, le) : dv.getUint16(i * 2, le) * 0.001;
+        if (Number.isFinite(z) && z > 0) {
+          xyz[i * 3] = ((x - cx) * z) / fx;
+          xyz[i * 3 + 1] = ((y - cy) * z) / fx;
+          xyz[i * 3 + 2] = z;
+        }
+      }
+    }
+  } else {
+    throw new Error(`不支持的 TIFF 像素格式：channels=${samplesPerPixel}, bits=${bits[0]}, sampleFormat=${sampleFormat}`);
+  }
+
+  return { width, height, xyz, formatLabel, compression, rowsPerStrip, nStrips: stripOffsets.length };
+}
+
+// ============================================================================
+// 2. Turbo Colormap (compact polynomial approximation, 0..1 -> RGB 0..1)
+// ============================================================================
+function turboRGB(t) {
+  t = Math.max(0, Math.min(1, t));
+  const r = Math.max(0, Math.min(1, 0.1357 + t * (4.6154 + t * (-42.6603 + t * (132.1311 + t * (-152.9424 + t * 59.2864))))));
+  const g = Math.max(0, Math.min(1, 0.0914 + t * (2.1942 + t * (4.8430 + t * (-14.1850 + t * (4.2773 + t * 2.8296))))));
+  const b = Math.max(0, Math.min(1, 0.1067 + t * (12.6419 + t * (-60.5820 + t * (110.3628 + t * (-89.9031 + t * 27.3482))))));
+  return [r, g, b];
+}
+
+// ============================================================================
+// 3. Lightweight WebGL 3D Point Cloud Renderer
+// ============================================================================
+const glCanvas = document.getElementById("glCanvas");
+const gl = glCanvas.getContext("webgl", { antialias: true, preserveDrawingBuffer: false });
+if (!gl) alert("当前浏览器不支持 WebGL。");
+
+const vsSrc = `
+  attribute vec3 aPos;
+  attribute vec3 aCol;
+  uniform mat4 uMVP;
+  uniform float uPtSize;
+  varying vec3 vCol;
+  void main() {
+    gl_Position = uMVP * vec4(aPos, 1.0);
+    gl_PointSize = uPtSize;
+    vCol = aCol;
+  }
+`;
+const fsSrc = `
+  precision mediump float;
+  varying vec3 vCol;
+  void main() {
+    vec2 d = gl_PointCoord - vec2(0.5);
+    if (dot(d, d) > 0.25) discard;
+    gl_FragColor = vec4(vCol, 1.0);
+  }
+`;
+
+function compileShader(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+const prog = gl.createProgram();
+gl.attachShader(prog, compileShader(gl.VERTEX_SHADER, vsSrc));
+gl.attachShader(prog, compileShader(gl.FRAGMENT_SHADER, fsSrc));
+gl.linkProgram(prog);
+gl.useProgram(prog);
+
+const locPos = gl.getAttribLocation(prog, "aPos");
+const locCol = gl.getAttribLocation(prog, "aCol");
+const locMVP = gl.getUniformLocation(prog, "uMVP");
+const locPtSize = gl.getUniformLocation(prog, "uPtSize");
+
+const posBuf = gl.createBuffer();
+const colBuf = gl.createBuffer();
+let renderPointCount = 0;
+
+// Camera orbit state
+const cam = { yaw: 0.35, pitch: 0.35, dist: 2.6, panX: 0, panY: 0 };
+
+function mat4Mul(a, b) {
+  const out = new Float32Array(16);
+  for (let c = 0; c < 4; c++) {
+    for (let r = 0; r < 4; r++) {
+      out[c * 4 + r] =
+        a[0 * 4 + r] * b[c * 4 + 0] +
+        a[1 * 4 + r] * b[c * 4 + 1] +
+        a[2 * 4 + r] * b[c * 4 + 2] +
+        a[3 * 4 + r] * b[c * 4 + 3];
+    }
+  }
+  return out;
+}
+
+function mat4Perspective(fovRad, aspect, near, far) {
+  const f = 1 / Math.tan(fovRad / 2);
+  const nf = 1 / (near - far);
+  const m = new Float32Array(16);
+  m[0] = f / aspect; m[5] = f;
+  m[10] = (far + near) * nf; m[11] = -1;
+  m[14] = 2 * far * near * nf;
+  return m;
+}
+
+function mat4Translate(x, y, z) {
+  const m = new Float32Array(16);
+  m[0] = m[5] = m[10] = m[15] = 1;
+  m[12] = x; m[13] = y; m[14] = z;
+  return m;
+}
+
+function mat4RotX(a) {
+  const c = Math.cos(a), s = Math.sin(a), m = new Float32Array(16);
+  m[0] = m[15] = 1; m[5] = c; m[6] = s; m[9] = -s; m[10] = c;
+  return m;
+}
+
+function mat4RotY(a) {
+  const c = Math.cos(a), s = Math.sin(a), m = new Float32Array(16);
+  m[5] = m[15] = 1; m[0] = c; m[2] = -s; m[8] = s; m[10] = c;
+  return m;
+}
+
+function resizeGL() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = Math.max(1, Math.floor(glCanvas.clientWidth * dpr));
+  const h = Math.max(1, Math.floor(glCanvas.clientHeight * dpr));
+  if (glCanvas.width !== w || glCanvas.height !== h) {
+    glCanvas.width = w; glCanvas.height = h;
+  }
+  gl.viewport(0, 0, w, h);
+  draw();
+}
+
+function draw() {
+  gl.enable(gl.DEPTH_TEST);
+  gl.clearColor(0, 0, 0, 0);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  if (!renderPointCount) return;
+
+  const aspect = glCanvas.width / Math.max(1, glCanvas.height);
+  const proj = mat4Perspective(Math.PI / 4, aspect, 0.05, 50);
+  const view = mat4Mul(
+    mat4Translate(cam.panX, cam.panY, -cam.dist),
+    mat4Mul(mat4RotX(cam.pitch), mat4RotY(cam.yaw))
+  );
+  const mvp = mat4Mul(proj, view);
+  gl.uniformMatrix4fv(locMVP, false, mvp);
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  gl.uniform1f(locPtSize, parseFloat(document.getElementById("ptSize").value) * dpr);
+
+  gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+  gl.enableVertexAttribArray(locPos);
+  gl.vertexAttribPointer(locPos, 3, gl.FLOAT, false, 0, 0);
+
+  gl.bindBuffer(gl.ARRAY_BUFFER, colBuf);
+  gl.enableVertexAttribArray(locCol);
+  gl.vertexAttribPointer(locCol, 3, gl.FLOAT, false, 0, 0);
+
+  gl.drawArrays(gl.POINTS, 0, renderPointCount);
+}
+
+// Orbit mouse controls
+let dragBtn = -1, lastX = 0, lastY = 0;
+glCanvas.addEventListener("contextmenu", e => e.preventDefault());
+glCanvas.addEventListener("mousedown", e => { dragBtn = e.button; lastX = e.clientX; lastY = e.clientY; });
+window.addEventListener("mouseup", () => { dragBtn = -1; });
+window.addEventListener("mousemove", e => {
+  if (dragBtn < 0) return;
+  const dx = e.clientX - lastX, dy = e.clientY - lastY;
+  lastX = e.clientX; lastY = e.clientY;
+  if (dragBtn === 0) {
+    cam.yaw += dx * 0.008;
+    cam.pitch = Math.max(-1.48, Math.min(1.48, cam.pitch + dy * 0.008));
+  } else {
+    cam.panX += dx * 0.0025 * cam.dist;
+    cam.panY -= dy * 0.0025 * cam.dist;
+  }
+  draw();
+});
+glCanvas.addEventListener("wheel", e => {
+  e.preventDefault();
+  cam.dist = Math.max(0.4, Math.min(15, cam.dist * Math.exp(e.deltaY * 0.0012)));
+  draw();
+}, { passive: false });
+glCanvas.addEventListener("dblclick", () => {
+  cam.yaw = 0.35; cam.pitch = 0.35; cam.dist = 2.6; cam.panX = 0; cam.panY = 0;
+  draw();
+});
+window.addEventListener("resize", resizeGL);
+
+// ============================================================================
+// 4. Data State, Depth Preview Canvas & Point Cloud Uploading
+// ============================================================================
+let currentTiff = null;
+let currentRgb = null; // Uint8ClampedArray (width * height * 4) matched to currentTiff size
+let currentUnitScale = 1.0; // convert raw to meters for display
+
+function showError(msg) {
+  const el = document.getElementById("errBox");
+  if (!msg) { el.classList.remove("show"); el.textContent = ""; }
+  else { el.classList.add("show"); el.textContent = msg; }
+}
+
+function percentile(arr, p) {
+  if (!arr.length) return 0;
+  const sorted = Float32Array.from(arr).sort();
+  return sorted[Math.min(sorted.length - 1, Math.max(0, Math.floor((p / 100) * (sorted.length - 1))))];
+}
+
+function rebuildBuffers() {
+  if (!currentTiff) return;
+  const { width, height, xyz } = currentTiff;
+  const stride = parseInt(document.getElementById("strideSel").value, 10) || 1;
+  const hidePlane = document.getElementById("hidePlane").checked;
+  let mode = document.getElementById("colorMode").value;
+  if (mode === "auto") mode = currentRgb ? "rgb" : "depth";
+  if (mode === "rgb" && !currentRgb) mode = "depth";
+
+  // Collect valid points
+  const validIdx = [];
+  const xs = [], ys = [], zs = [];
+  for (let y = 0; y < height; y += stride) {
+    for (let x = 0; x < width; x += stride) {
+      const i = y * width + x;
+      const X = xyz[i * 3], Y = xyz[i * 3 + 1], Z = xyz[i * 3 + 2];
+      if (!Number.isFinite(X) || !Number.isFinite(Y) || !Number.isFinite(Z)) continue;
+      if (X === 0 && Y === 0 && Z === 0) continue;
+      validIdx.push(i);
+      xs.push(X); ys.push(Y); zs.push(Z);
+    }
+  }
+  if (!validIdx.length) {
+    showError("未在 TIFF 中找到有效非零三维点。");
+    return;
+  }
+
+  // Compute robust bounds & optional tabletop Z cut (top 92% Z is typically table background)
+  const xLo = percentile(xs, 2), xHi = percentile(xs, 98);
+  const yLo = percentile(ys, 2), yHi = percentile(ys, 98);
+  const zLo = percentile(zs, 2), zHi = percentile(zs, 98);
+  const span = Math.max(xHi - xLo, yHi - yLo, zHi - zLo, 1e-6);
+  const cx = 0.5 * (xLo + xHi), cy = 0.5 * (yLo + yHi), cz = 0.5 * (zLo + zHi);
+
+  // Detect unit: if span > 1.5 assume millimeters
+  const isMM = span > 1.5;
+  currentUnitScale = isMM ? 0.001 : 1.0;
+  const tableCutZ = zHi - (zHi - zLo) * 0.12;
+
+  const kept = [];
+  for (let k = 0; k < validIdx.length; k++) {
+    if (hidePlane && zs[k] > tableCutZ) continue;
+    kept.push(k);
+  }
+  const n = kept.length;
+  const posArr = new Float32Array(n * 3);
+  const colArr = new Float32Array(n * 3);
+  const invScale = 1.6 / span;
+
+  for (let m = 0; m < n; m++) {
+    const k = kept[m];
+    const pix = validIdx[k];
+    const X = xs[k], Y = ys[k], Z = zs[k];
+    // OpenGL camera space: +X right, +Y up (flip image Y), +Z toward viewer (flip depth Z)
+    posArr[m * 3]     = (X - cx) * invScale;
+    posArr[m * 3 + 1] = -(Y - cy) * invScale;
+    posArr[m * 3 + 2] = -(Z - cz) * invScale;
+
+    if (mode === "rgb" && currentRgb) {
+      colArr[m * 3]     = currentRgb[pix * 4] / 255;
+      colArr[m * 3 + 1] = currentRgb[pix * 4 + 1] / 255;
+      colArr[m * 3 + 2] = currentRgb[pix * 4 + 2] / 255;
+    } else if (mode === "height") {
+      const t = (yHi - Y) / Math.max(yHi - yLo, 1e-6);
+      const c = turboRGB(t);
+      colArr[m * 3] = c[0]; colArr[m * 3 + 1] = c[1]; colArr[m * 3 + 2] = c[2];
+    } else {
+      const t = (zHi - Z) / Math.max(zHi - zLo, 1e-6);
+      const c = turboRGB(t);
+      colArr[m * 3] = c[0]; colArr[m * 3 + 1] = c[1]; colArr[m * 3 + 2] = c[2];
+    }
+  }
+
+  gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, posArr, gl.STATIC_DRAW);
+  gl.bindBuffer(gl.ARRAY_BUFFER, colBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, colArr, gl.STATIC_DRAW);
+  renderPointCount = n;
+
+  // Render 2D depth canvas preview
+  const dCanvas = document.getElementById("depthCanvas");
+  dCanvas.width = width; dCanvas.height = height;
+  const ctx = dCanvas.getContext("2d");
+  const imgData = ctx.createImageData(width, height);
+  const d = imgData.data;
+  for (let i = 0; i < width * height; i++) {
+    const X = xyz[i * 3], Y = xyz[i * 3 + 1], Z = xyz[i * 3 + 2];
+    const ok = Number.isFinite(Z) && !(X === 0 && Y === 0 && Z === 0);
+    if (!ok) {
+      d[i * 4] = 12; d[i * 4 + 1] = 16; d[i * 4 + 2] = 22; d[i * 4 + 3] = 255;
+    } else {
+      const t = (zHi - Z) / Math.max(zHi - zLo, 1e-6);
+      const [r, g, b] = turboRGB(t);
+      d[i * 4] = Math.round(r * 255);
+      d[i * 4 + 1] = Math.round(g * 255);
+      d[i * 4 + 2] = Math.round(b * 255);
+      d[i * 4 + 3] = 255;
+    }
+  }
+  ctx.putImageData(imgData, 0, 0);
+
+  // Update stats in millimeters
+  const toMM = currentUnitScale * 1000;
+  document.getElementById("stPts").textContent = `${n.toLocaleString()} / ${(width * height).toLocaleString()}`;
+  document.getElementById("stUnit").textContent = isMM ? "毫米 (mm)" : "米 (m)";
+  document.getElementById("stSpanX").textContent = `${((xHi - xLo) * toMM).toFixed(1)} mm`;
+  document.getElementById("stSpanY").textContent = `${((yHi - yLo) * toMM).toFixed(1)} mm`;
+  document.getElementById("stSpanZ").textContent = `${(zLo * toMM).toFixed(1)} ~ ${(zHi * toMM).toFixed(1)} mm`;
+
+  draw();
+}
+
+async function decodeRgbFile(file, targetW, targetH) {
+  const bmp = await createImageBitmap(file);
+  const c = document.createElement("canvas");
+  c.width = targetW; c.height = targetH;
+  const ctx = c.getContext("2d");
+  ctx.drawImage(bmp, 0, 0, targetW, targetH);
+  bmp.close();
+  return ctx.getImageData(0, 0, targetW, targetH).data;
+}
+
+async function handleFiles(fileList) {
+  showError("");
+  const files = Array.from(fileList || []);
+  const tiffFile = files.find(f => /\.tiff?$/i.test(f.name));
+  const imgFile = files.find(f => /\.(png|jpe?g|bmp|webp)$/i.test(f.name));
+  if (!tiffFile && !imgFile) return;
+
+  try {
+    const t0 = performance.now();
+    if (tiffFile) {
+      const ab = await tiffFile.arrayBuffer();
+      currentTiff = await parseTiffXYZ(ab);
+      currentRgb = null;
+      document.getElementById("stFile").textContent = tiffFile.name;
+      document.getElementById("stShape").textContent = `${currentTiff.width} × ${currentTiff.height}`;
+      document.getElementById("stFormat").textContent = currentTiff.formatLabel;
+    }
+    if (imgFile && currentTiff) {
+      currentRgb = await decodeRgbFile(imgFile, currentTiff.width, currentTiff.height);
+    }
+    if (!currentTiff) {
+      showError("请先拖入一个 .tiff/.tif 三维点云文件（可同时多选对应的 .png 彩图）。");
+      return;
+    }
+    rebuildBuffers();
+    document.getElementById("stTime").textContent = `${(performance.now() - t0).toFixed(1)} ms`;
+    document.getElementById("dropOverlay").classList.add("hidden");
+  } catch (err) {
+    console.error(err);
+    showError(`解析失败：${err.message || err}`);
+  }
+}
+
+// Depth canvas hover probe
+const depthCanvas = document.getElementById("depthCanvas");
+depthCanvas.addEventListener("mousemove", e => {
+  if (!currentTiff) return;
+  const rect = depthCanvas.getBoundingClientRect();
+  const x = Math.min(currentTiff.width - 1, Math.max(0, Math.floor(((e.clientX - rect.left) / rect.width) * currentTiff.width)));
+  const y = Math.min(currentTiff.height - 1, Math.max(0, Math.floor(((e.clientY - rect.top) / rect.height) * currentTiff.height)));
+  const i = (y * currentTiff.width + x) * 3;
+  const toMM = currentUnitScale * 1000;
+  const X = currentTiff.xyz[i], Y = currentTiff.xyz[i + 1], Z = currentTiff.xyz[i + 2];
+  document.getElementById("probeText").textContent =
+    (X === 0 && Y === 0 && Z === 0)
+      ? `(${x}, ${y}) 无效缺测点`
+      : `(${x}, ${y}) → X=${(X * toMM).toFixed(1)}  Y=${(Y * toMM).toFixed(1)}  Z=${(Z * toMM).toFixed(1)} mm`;
+});
+
+// Controls & drag-and-drop wiring
+document.getElementById("fileInput").addEventListener("change", e => handleFiles(e.target.files));
+document.getElementById("colorMode").addEventListener("change", rebuildBuffers);
+document.getElementById("strideSel").addEventListener("change", rebuildBuffers);
+document.getElementById("hidePlane").addEventListener("change", rebuildBuffers);
+document.getElementById("ptSize").addEventListener("input", e => {
+  document.getElementById("ptSizeVal").textContent = e.target.value;
+  draw();
+});
+document.getElementById("btnReset").addEventListener("click", () => {
+  cam.yaw = 0.35; cam.pitch = 0.35; cam.dist = 2.6; cam.panX = 0; cam.panY = 0;
+  draw();
+});
+
+const dropZone = document.getElementById("dropZone");
+const dropOverlay = document.getElementById("dropOverlay");
+["dragenter", "dragover"].forEach(ev => {
+  window.addEventListener(ev, e => {
+    e.preventDefault();
+    dropOverlay.classList.remove("hidden");
+    dropOverlay.classList.add("dragover");
+  });
+});
+["dragleave", "drop"].forEach(ev => {
+  window.addEventListener(ev, e => {
+    e.preventDefault();
+    dropOverlay.classList.remove("dragover");
+    if (ev === "dragleave" && e.relatedTarget) return;
+    if (currentTiff) dropOverlay.classList.add("hidden");
+  });
+});
+window.addEventListener("drop", e => {
+  e.preventDefault();
+  handleFiles(e.dataTransfer.files);
+});
+
+resizeGL();
+</script>
+</body>
+</html>

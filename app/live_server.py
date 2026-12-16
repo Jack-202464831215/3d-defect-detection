@@ -38,6 +38,7 @@ from detector.multimodal import MultimodalDetector
 from features.descriptors import FeatureConfig, extract_features
 from features.rgb_backbone import extract_rgb
 from preprocessing.mvtec import Sample, extract_foreground_mask
+from preprocessing.station import SegConfig, build_frame, load_background
 
 ROOT = Path(__file__).resolve().parents[1]
 PREPROCESS_ID_V21 = "mvtec-v2-fg-p2.5-e1-j3"
@@ -592,6 +593,120 @@ class LiveEngine:
 
 
 # ---------------------------------------------------------------------------
+# Fixed-station engine (plan A): background differencing + RGB / silhouette / height
+# ---------------------------------------------------------------------------
+
+class StationEngine:
+    methods = ["STATION-v1"]
+
+    def __init__(self, category: str, model_dir: Path, data_root: Path | None = None) -> None:
+        from detector.station import StationModel
+
+        self.category = category
+        self.model_dir = Path(model_dir)
+        self.cat_root = Path(data_root or ROOT / "data" / "raw") / category
+        self._lock = threading.Lock()
+        self.model = StationModel.load(self.model_dir / "station_model.npz")
+        thr = json.loads((self.model_dir / "thresholds_station_v1.json").read_text(encoding="utf-8"))
+        if thr.get("model_id") != self.model.model_id:
+            raise ValueError("thresholds_station_v1.json belongs to a different station model - rebuild")
+        self.thr = float(thr["image_threshold"])
+        self.thr_rgbd, self.thr_fpfh = self.thr, None  # /api/health compatibility
+        seg = self.model.meta.get("segmentation", {})
+        self.legacy = bool(seg.get("legacy", False))
+        self.seg_cfg = SegConfig(**seg.get("config", {}))
+        self.station = self.model.cfg.station
+        if "rgb" in self.model.cfg.branches:  # warm the backbone so the first live shot is not slow
+            from features.rgb_backbone import rgb_feature_grid
+            rgb_feature_grid(np.zeros((64, 64, 3), np.uint8), np.ones((64, 64), bool))
+
+    def infer_uploaded(self, files: list[tuple[str, bytes]]) -> dict[str, Any]:
+        xyz_file = rgb_file = side_file = None
+        for fname, data in files:
+            ext = Path(fname).suffix.lower()
+            if ext in {".tif", ".tiff"}:
+                xyz_file = (fname, data)
+            elif ext in {".png", ".jpg", ".jpeg", ".bmp"}:
+                rgb_file = (fname, data)
+            elif ext == ".json":
+                side_file = (fname, data)
+        if xyz_file is None or rgb_file is None:
+            raise ValueError("工位模式需要同时上传对齐的 .tiff（XYZ）与 .png（RGB）。")
+        t0 = time.perf_counter()
+        xyz = np.asarray(imread(io.BytesIO(xyz_file[1])), dtype=np.float32)[..., :3]
+        valid = np.isfinite(xyz).all(axis=2) & (xyz[..., 2] > 0)
+        span = float(np.linalg.norm(np.ptp(xyz[valid], axis=0))) if valid.any() else 0.0
+        if span > 1.5:  # millimetre export
+            xyz = xyz * np.float32(0.001)
+        rgb = np.asarray(Image.open(io.BytesIO(rgb_file[1])).convert("RGB"), dtype=np.uint8)
+        if rgb.shape[:2] != xyz.shape[:2]:
+            raise ValueError(f"RGB {rgb.shape[:2]} 与 XYZ {xyz.shape[:2]} 尺寸不一致")
+        bg_id = None
+        if side_file is not None:
+            try:
+                bg_id = json.loads(side_file[1].decode("utf-8")).get("background")
+            except ValueError:
+                bg_id = None
+        bg = None
+        if not self.legacy:
+            bg = load_background(self.cat_root, bg_id)
+            if bg is None:
+                raise ValueError(f"{self.cat_root} 下没有空工位背景参考，请在采集端按 B 拍摄。")
+        sid = sha256(f"live/{xyz_file[0]}/{len(xyz_file[1])}".encode()).hexdigest()[:24]
+
+        with self._lock:
+            frame = build_frame(sid, self.category, rgb, xyz, bg, self.seg_cfg, legacy=self.legacy)
+            pred = self.model.predict(frame)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+        s = frame.sample
+        mask = s.input_valid_mask
+        bz = pred["branch_scores"]
+        vmin, vmax = -1.0, max(2.0 * self.thr, self.thr + 4.0)
+        crop = _crop_bbox(mask | pred["missing_mask"], pad=18)
+        y0, y1, x0, x1 = crop
+        rgb_clean = np.broadcast_to(PAPER_RGB, rgb.shape).copy()
+        rgb_clean[mask] = rgb[mask]
+        heat = render_heatmap_overlay(rgb, mask, pred["score_map"], vmin=vmin, vmax=vmax)
+        miss = pred["missing_mask"]
+        if miss.any():  # material that should be there but is not (cut / notch)
+            ring = ndimage.binary_dilation(miss, iterations=1) & ~ndimage.binary_erosion(miss, iterations=1)
+            heat[miss] = (0.5 * heat[miss] + 0.5 * np.array([230, 40, 40])).astype(np.uint8)
+            heat[ring] = (200, 0, 0)
+        names = {"rgb": "RGB", "silhouette": "轮廓", "height": "高度"}
+        detail = " / ".join(f"{names[k]} {v:+.1f}" for k, v in bz.items())
+        geo = [bz[k] for k in ("silhouette", "height") if k in bz]
+        payload = pack_demo_payload(
+            name=Path(xyz_file[0]).name,
+            subtitle=f"固定工位 {self.station} · {detail}",
+            mode="STATION-v1",
+            fg_xyz=s.points,
+            fg_rgb=rgb.reshape(-1, 3)[s.pixel_index],
+            fg_scores=pred["point_scores"],
+            bg_xyz=xyz[valid & ~mask],
+            bg_rgb=rgb[valid & ~mask],
+            rgb_preview=rgb_clean[y0:y1, x0:x1],
+            heat_preview=heat[y0:y1, x0:x1],
+            score_fused=pred["image_score"],
+            score_3d=max(geo) if geo else None,
+            score_2d=bz.get("rgb"),
+            threshold=self.thr,
+            vmin=vmin,
+            vmax=vmax,
+            n_raw=int(valid.sum()),
+            n_fg=int(len(s.points)),
+            timing_ms=elapsed_ms,
+        )
+        payload.update(
+            branch_scores={k: round(v, 3) for k, v in bz.items()},
+            registration=pred["registration"],
+            segmentation=frame.seg_info,
+            background_id=frame.background_id,
+        )
+        return payload
+
+
+# ---------------------------------------------------------------------------
 # Minimal stdlib multipart/form-data parser (Python 3.12+ safe, no cgi)
 # ---------------------------------------------------------------------------
 
@@ -636,7 +751,7 @@ def _parse_multipart(content_type: str, body: bytes) -> list[tuple[str, bytes]]:
 # HTTP server
 # ---------------------------------------------------------------------------
 
-def make_handler(engine: LiveEngine, watch_dir: Path | None):
+def make_handler(engine: "LiveEngine | StationEngine", watch_dir: Path | None):
     latest_cache: dict[str, Any] = {"mtime": 0.0, "payload": None}
 
     def _poll_watch_dir() -> dict[str, Any] | None:
@@ -644,7 +759,7 @@ def make_handler(engine: LiveEngine, watch_dir: Path | None):
             return None
         cands = [
             p for p in watch_dir.iterdir()
-            if p.is_file() and p.suffix.lower() in {".tif", ".tiff", ".ply", ".pcd"}
+            if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in {".tif", ".tiff", ".ply", ".pcd"}
         ]
         if not cands:
             return None
@@ -660,6 +775,9 @@ def make_handler(engine: LiveEngine, watch_dir: Path | None):
                 if sib.is_file():
                     files.append((sib.name, sib.read_bytes()))
                     break
+            sidecar = newest.with_suffix(".json")
+            if sidecar.is_file():
+                files.append((sidecar.name, sidecar.read_bytes()))
         payload = engine.infer_uploaded(files)
         payload["watch_mtime"] = mt
         latest_cache["mtime"] = mt
@@ -706,7 +824,7 @@ def make_handler(engine: LiveEngine, watch_dir: Path | None):
                 self._send_json(200, {
                     "ok": True,
                     "category": engine.category,
-                    "methods": ["RGBD-2B", "FPFH-v2.1"],
+                    "methods": getattr(engine, "methods", ["RGBD-2B", "FPFH-v2.1"]),
                     "thr_rgbd": engine.thr_rgbd,
                     "thr_fpfh": engine.thr_fpfh,
                     "watch_dir": str(watch_dir) if watch_dir else None,
@@ -755,10 +873,20 @@ def main() -> int:
     parser.add_argument("--category", default="cable_gland")
     parser.add_argument("--model-dir", type=Path, default=None, help="可选：自定义模型目录（默认 models/）")
     parser.add_argument("--watch", type=Path, default=None, help="可选：监听相机导出的文件夹路径（如 outputs/live_inbox）")
+    parser.add_argument("--engine", choices=("auto", "station", "legacy"), default="auto",
+                        help="auto：模型目录含 station_model.npz 时使用固定工位引擎")
+    parser.add_argument("--data-root", type=Path, default=ROOT / "data" / "raw", help="工位背景参考所在数据根目录")
     args = parser.parse_args()
 
-    print("Loading RGBD-2B & FPFH-v2.1 models into memory...", flush=True)
-    engine = LiveEngine(category=args.category, model_dir=args.model_dir)
+    model_dir = args.model_dir or (ROOT / "models")
+    use_station = args.engine == "station" or (
+        args.engine == "auto" and (model_dir / "station_model.npz").is_file())
+    if use_station:
+        print(f"Loading fixed-station model from {model_dir} ...", flush=True)
+        engine = StationEngine(args.category, model_dir, args.data_root)
+    else:
+        print("Loading RGBD-2B & FPFH-v2.1 models into memory...", flush=True)
+        engine = LiveEngine(category=args.category, model_dir=args.model_dir)
     if args.watch is not None:
         args.watch.mkdir(parents=True, exist_ok=True)
 

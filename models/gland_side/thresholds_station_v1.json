@@ -1,0 +1,19 @@
+{
+  "category": "gland_side",
+  "model_id": "168d1abab4a85ed2bf061404",
+  "rule": "max(p95, mean+2.5*std) on validation/good; pixel=p99.5",
+  "n_validation_frames": 25,
+  "image_threshold": 3.381692199908606,
+  "pixel_threshold": 5.89146937131879,
+  "validation_stats": {
+    "mean": 0.7517405578980038,
+    "std": 1.051980656804241,
+    "min": -0.5879902224414941,
+    "max": 4.171892031474201,
+    "p95": 2.5054815710286684,
+    "median": 0.8109835839470295,
+    "mad_sigma": 0.9732199272635391,
+    "mean_plus_2.5std": 3.381692199908606,
+    "val_false_positive_rate": 0.04
+  }
+}
