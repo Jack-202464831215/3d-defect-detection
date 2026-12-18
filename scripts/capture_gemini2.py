@@ -8,7 +8,7 @@ Features:
   - 12-frame temporal median depth denoising to remove structured-light jitter
   - Exact factory pinhole back-projection to HxWx3 float32 XYZ TIFF (meters)
   - Built-in Module-A quality guard: rejects blind-zone / broken-FG captures automatically
-  - Live mode (--live) writes PNG then atomic TIFF to outputs/live_inbox/ for Slide 13
+  - Live mode (--live) writes PNG then atomic TIFF to outputs/live_inbox/ for Slide 14
 
 Fixed-station mode (default, plan A — see docs/station_capture_guide.md):
   - Camera on a stand, part in a fixture. Colour exposure / gain / white balance are LOCKED
@@ -26,7 +26,7 @@ Usage:
   1) Capture a station dataset (e.g. side station):
      python scripts/capture_gemini2.py --category gland_side --station side --roi 400
 
-  2) Live demo trigger mode (feeds Slide 13 via live_server --watch outputs/live_inbox):
+  2) Live demo trigger mode (feeds Slide 14 via live_server --watch outputs/live_inbox):
      python scripts/capture_gemini2.py --live --category gland_side --roi 400 --inbox outputs/live_inbox
 """
 from __future__ import annotations
@@ -250,6 +250,14 @@ class OrbbecSDKCamera:
         return self.lock_color(exposure=max(1, int(round(cur["exposure"] * factor))),
                                gain=cur.get("gain"), white_balance=cur.get("white_balance"))
 
+    def shift_white_balance(self, delta_k: int) -> dict:
+        """Move the locked colour temperature by delta_k Kelvin (exposure / gain unchanged)."""
+        cur = self.color_state()
+        if "white_balance" not in cur:
+            return {}
+        return self.lock_color(exposure=cur.get("exposure"), gain=cur.get("gain"),
+                               white_balance=cur["white_balance"] + int(delta_k))
+
     def read(self) -> np.ndarray | None:
         fs = self.pipe.wait_for_frames(300)
         if fs is None:
@@ -331,6 +339,48 @@ def roi_bounds(h: int, w: int, roi: int) -> tuple[int, int, int, int]:
     y0 = (h - side) // 2
     x0 = (w - side) // 2
     return y0, y0 + side, x0, x0 + side
+
+
+def scene_lab(rgb: np.ndarray) -> np.ndarray:
+    """Mean OpenCV-LAB (L 0-255, a/b offset 128) of the station cloth, ignoring the yellow part."""
+    lab = cv.cvtColor(rgb, cv.COLOR_RGB2LAB).astype(np.float32)
+    keep = ~((lab[..., 2] > 150) & (lab[..., 0] > 60))
+    if keep.sum() < 100:
+        keep = np.ones(lab.shape[:2], dtype=bool)
+    return lab[keep].mean(axis=0)
+
+
+def table_z_mm(background) -> float:
+    """Distance from the camera to the empty station (median of the background depth), in mm."""
+    return float(np.median(background.z_filled)) * 1000.0
+
+
+def match_exposure(cam: OrbbecSDKCamera, target_l: float, roi: int, iters: int = 8,
+                   tol: float = 3.0) -> tuple[dict, float]:
+    """Scale the locked exposure until the station brightness (OpenCV L) matches target_l."""
+    lock: dict = cam.color_state()
+    cur_l = float("nan")
+    for _ in range(iters):
+        for _ in range(6):  # let the new exposure reach the sensor output
+            cam.read()
+        rgbs = []
+        for _ in range(4):
+            if cam.read() is not None:
+                h, w = cam.aligned_rgb.shape[:2]
+                y0, y1, x0, x1 = roi_bounds(h, w, roi)
+                rgbs.append(cam.aligned_rgb[y0:y1, x0:x1].copy())
+        if not rgbs:
+            raise RuntimeError("no frames from the camera")
+        cur_l = float(scene_lab(np.median(np.stack(rgbs), axis=0).astype(np.uint8))[0])
+        if abs(cur_l - target_l) <= tol:
+            break
+        # L* ~ cube root of luminance, luminance ~ exposure time
+        ratio = ((target_l * 100 / 255 + 16) / (cur_l * 100 / 255 + 16)) ** 3
+        before = lock.get("exposure")
+        lock = cam.scale_exposure(float(np.clip(ratio, 0.5, 2.0)))
+        if not lock or lock.get("exposure") == before:
+            break  # exposure not controllable or at its limit
+    return lock, cur_l
 
 
 def depth_to_xyz_roi(
@@ -592,7 +642,7 @@ def main() -> int:
     parser.add_argument("--station", choices=("side", "top", "free"), default=None,
                         help="Station pose recorded in camera_meta.json (default: keep existing, else side)")
     parser.add_argument("--dataset-root", type=Path, default=ROOT / "data" / "raw")
-    parser.add_argument("--live", action="store_true", help="Live demo mode: save to inbox for Slide 13")
+    parser.add_argument("--live", action="store_true", help="Live demo mode: save to inbox for Slide 14")
     parser.add_argument("--inbox", type=Path, default=ROOT / "outputs" / "live_inbox")
     parser.add_argument("--roi", type=int, default=400, help="Centered square ROI size in pixels (default 400 for 1080p)")
     parser.add_argument("--frames", type=int, default=12, help="Frames for temporal median denoising")
@@ -648,6 +698,28 @@ def main() -> int:
 
     background = load_background(cat_root) if station_mode else None
 
+    # Build-session reference = the last background recorded outside live mode. In live mode it lets the
+    # presenter re-calibrate after moving the camera or changing the lighting: B re-bases the distance
+    # guard, A / - / = / , / . bring brightness and colour back to what the model was trained on.
+    ref_bg = None
+    if station_mode:
+        for entry in reversed(meta.get("backgrounds", [])):
+            if not entry.get("id"):
+                continue
+            try:
+                ref_bg = load_background(cat_root, entry["id"])
+                break
+            except Exception:
+                continue
+        ref_bg = ref_bg or background
+    ref_lab = scene_lab(ref_bg.rgb) if ref_bg is not None else None
+    station_z_mm = meta.get("station_z_mm")
+    part_offset_mm = table_z_mm(ref_bg) - station_z_mm if (ref_bg is not None and station_z_mm) else None
+    if args.live and background is not None and part_offset_mm is not None:
+        station_z_mm = table_z_mm(background) - part_offset_mm  # background may come from an earlier live re-setup
+    bg_lock = next((e.get("color_lock") for e in reversed(meta.get("backgrounds", []))
+                    if background is not None and e.get("id") == background.bg_id), None)
+
     roi = args.roi
     group_idx = 0
     history: list[tuple[Path, ...]] = []
@@ -702,23 +774,32 @@ def main() -> int:
             sat_now = float((sub_rgb.max(axis=2)[part_px] >= 250).mean()) if part_px.sum() > 200 else 0.0
             lock_txt += f" | part sat={sat_now*100:.0f}%{' (OK)' if sat_now <= args.max_saturation else ' (TOO BRIGHT: press -)'}"
             bg_txt = background.bg_id if background else "NONE (press B on empty station)"
-            if background is not None and color_lock:
-                bg_exp = next((e.get("color_lock", {}).get("exposure") for e in reversed(meta.get("backgrounds", []))
-                               if e.get("id") == background.bg_id), None)
-                if bg_exp is not None and bg_exp != color_lock.get("exposure"):
-                    bg_txt += " (exposure changed: press B again)"
+            if background is not None and color_lock and bg_lock and any(
+                    bg_lock.get(k) != color_lock.get(k) for k in ("exposure", "white_balance")):
+                bg_txt += " (exposure/WB changed: press B again)"
+            light_txt = ""
+            if ref_lab is not None:
+                now_lab = lab_now.reshape(-1, 3)[~part_px.reshape(-1)].astype(np.float32)
+                now_lab = now_lab.mean(axis=0) if len(now_lab) > 100 else lab_now.reshape(-1, 3).mean(axis=0)
+                d_l = (now_lab[0] - ref_lab[0]) * 100 / 255
+                d_b = float(now_lab[2] - ref_lab[2])
+                light_txt = (f"Light dL={d_l:+.0f}" + (" OK" if abs(d_l) <= 4 else (" DARK: = or A" if d_l < 0 else " BRIGHT: - or A"))
+                             + f" | Cast db={d_b:+.0f}" + (" OK" if abs(d_b) <= 4 else " (adjust , / .)"))
 
             if args.live:
                 mode_line = f"LIVE -> {args.inbox} | {args.category} | ROI={roi}px | Valid={valid_pct:.0f}% | CenterZ={med_cm:.1f} cm"
-                help_line = "SPACE: Capture & Send | B: Background | F: Seg check | G: Ghost | Q: Quit"
-                counts_summary = f"Colour {lock_txt} | Background {bg_txt} | Guard {'OFF' if args.no_guard else 'ON'}"
+                help_line = ("SPACE Capture&Send | B Bg | A Auto-light | -/= Exp | ,/. WB | L Station colour | "
+                             "[/] ROI | F Seg | G Ghost | Q Quit")
+                z_txt = f"expect Z={station_z_mm:.0f}mm" if station_z_mm else "no Z ref"
+                counts_summary = (f"Colour {lock_txt} | Background {bg_txt} | {light_txt} | "
+                                  f"Guard {'OFF' if args.no_guard else 'ON ' + z_txt}")
             else:
                 k, split, grp, desc = GROUPS[group_idx]
                 cnt = count_group(cat_root, split, grp)
                 mode_line = f"[{k}] {split}/{grp} (saved: {cnt}) - {desc} | station={meta.get('station')}"
                 help_line = (
                     f"ROI={roi}px Valid={valid_pct:.0f}% Z={med_cm:.1f}cm | "
-                    "SPACE Shot | 1-7 Grp | B Bg | L Lock | -/= Exp | F Seg | G Ghost | BKSP Undo"
+                    "SPACE Shot | 1-7 Grp | B Bg | L Lock | -/= Exp | ,/. WB | F Seg | G Ghost | BKSP Undo"
                 )
                 parts = [f"{k}:{grp}={count_group(cat_root, sp, grp)}" for k, sp, grp, _ in GROUPS]
                 counts_summary = f"Colour {lock_txt} | Bg {bg_txt} | " + " ".join(parts)
@@ -754,16 +835,41 @@ def main() -> int:
                     last_msg, last_err = "Colour lock requires 1080p/720p SDK mode.", True
                 elif args.live and meta.get("color_lock"):
                     color_lock = cam.lock_color(**{k: meta["color_lock"].get(k) for k in ("exposure", "gain", "white_balance")})
-                    last_msg, last_err = f"Re-applied station colour lock {color_lock}", False
+                    last_msg, last_err = f"Restored station colour lock {color_lock} - press B if it changed.", False
                 else:
                     color_lock = cam.lock_color()
                     persist_color(color_lock)
                     last_msg, last_err = f"LOCKED colour {color_lock}. Now capture the empty background (B).", False
-            elif key in (ord("-"), ord("=")) and can_lock and not args.live:
+            elif key in (ord("-"), ord("=")) and can_lock:
                 color_lock = cam.scale_exposure(0.8 if key == ord("-") else 1.25)
                 persist_color(color_lock)
                 last_msg = f"Exposure -> {color_lock.get('exposure')} (locked). Re-capture background (B) after changing exposure!"
                 last_err = background is not None
+            elif key in (ord(","), ord(".")) and can_lock:
+                lock = cam.shift_white_balance(-200 if key == ord(",") else 200)
+                if not lock:
+                    last_msg, last_err = "White balance is not adjustable on this camera / SDK.", True
+                else:
+                    color_lock = lock
+                    persist_color(color_lock)
+                    last_msg = f"White balance -> {color_lock.get('white_balance')} K (locked). Press B again afterwards."
+                    last_err = background is not None
+            elif key in (ord("a"), ord("A")):
+                if not can_lock or ref_lab is None:
+                    last_msg, last_err = "Auto-light needs SDK mode (1080p/720p) and a station background reference.", True
+                else:
+                    try:
+                        lock, cur_l = match_exposure(cam, float(ref_lab[0]), roi)
+                        color_lock = lock or color_lock
+                        persist_color(color_lock)
+                        d_l = (cur_l - float(ref_lab[0])) * 100 / 255
+                        ok = abs(d_l) <= 4
+                        last_msg = (f"Auto-light: exposure={color_lock.get('exposure')} dL={d_l:+.0f} "
+                                    + ("matched. Now EMPTY the station and press B." if ok else
+                                       "- exposure limit reached; change the lighting or use - / =."))
+                        last_err = not ok
+                    except Exception as exc:
+                        last_msg, last_err = f"Auto-light failed: {exc}", True
             elif key in (ord("e"), ord("E")):
                 if station_mode:
                     last_msg, last_err = "Station mode: use - / = to change the locked exposure.", True
@@ -788,11 +894,16 @@ def main() -> int:
                             raise RuntimeError("scene is almost black - switch the light on / raise exposure first")
                         bg_id = save_background(cat_root, bg_rgb, bg_xyz)
                         background = load_background(cat_root, bg_id)
+                        bg_lock = dict(color_lock) if color_lock else None
                         if not args.live:
                             meta.setdefault("backgrounds", []).append(
                                 dict(id=bg_id, color_lock=color_lock, roi=roi, valid_ratio=round(valid_bg, 4)))
                             save_meta(cat_root, meta)
-                        last_msg, last_err = f"Background {bg_id} saved ({valid_bg:.0%} valid). Place the part and shoot.", False
+                        z_note = ""
+                        if args.live and part_offset_mm is not None:
+                            station_z_mm = table_z_mm(background) - part_offset_mm
+                            z_note = f" Station now {table_z_mm(background):.0f}mm away, part expected at {station_z_mm:.0f}mm."
+                        last_msg, last_err = f"Background {bg_id} saved ({valid_bg:.0%} valid).{z_note} Place the part and shoot.", False
                     except Exception as exc:
                         last_msg, last_err = f"Background capture failed: {exc}", True
             elif key in (ord("g"), ord("G")):
@@ -838,7 +949,7 @@ def main() -> int:
                     fg_preview = vis
 
                     reject = None if args.no_guard else check_capture_quality(
-                        stats, args.max_saturation, meta.get("station_z_mm"), args.max_z_drift_mm)
+                        stats, args.max_saturation, station_z_mm, args.max_z_drift_mm)
                     if reject is not None:
                         last_msg, last_err = reject, True
                         print(reject, file=sys.stderr, flush=True)

@@ -47,7 +47,7 @@ data/raw/my_part/
 ```
 
 ### 情况 B：结构光软件只导出 `.ply` / `.pcd` 点云（单文件点云）
-- **实时推理演示**：直接把 `.ply` / `.pcd` 拖入第 13 页画布或点「从电脑选择文件」即可，后端 `app/live_server.py` 已内置自动 `mm → m` 单位识别、`3×3 eigh` 桌面平面剥离和纯 3D `FPFH-v2.1` 推理。
+- **实时推理演示**：直接把 `.ply` / `.pcd` 拖入第 14 页画布或点「从电脑选择文件」即可，后端 `app/live_server.py` 已内置自动 `mm → m` 单位识别、`3×3 eigh` 桌面平面剥离和纯 3D `FPFH-v2.1` 推理。
 - **若需用 `.ply` 批量重新建库**：用相机内参 `(fx, fy, cx, cy)` 将每个 `.ply` 投影回 `H×W×3` 的 `xyz.tiff`（并配对同帧 `rgb.png`），或联系我为你加一条 20 行的 `.ply → xyz.tiff` 批量转换脚本即可直接复用整套 RGBD-2B 建库流程。
 
 ---
@@ -66,7 +66,7 @@ OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1 \
 
 ---
 
-## 四、答辩现场启动实时演示台（第 13 页）
+## 四、答辩现场启动实时演示台（第 14 页）
 
 ### 方式 1：点击按钮选文件演示（最稳妥、可控）
 ```bash
@@ -76,7 +76,7 @@ OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1 \
 （换成自采件时把 `--category cable_gland` 改为 `--category my_part`）
 
 启动后浏览器打开：
-`http://127.0.0.1:8765/#s13`（或直接打开 `presentation/3D_Preview.html#s13`，右上角会自动显示绿点 `本地推理服务已连接`）。
+`http://127.0.0.1:8765/#s14`（或直接打开 `presentation/3D_Pre.html#s14`，右上角会自动显示绿点 `本地推理服务已连接`）。
 
 - 点 **「📂 从电脑选择文件并演示」**（或直接把文件拖入画布）：
   - **同时多选** `xxx.tiff` + `xxx.png` → 自动执行完整 **RGBD-2B 双分支** 推理；
@@ -89,7 +89,7 @@ OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1 \
 OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1 \
   /opt/anaconda3/envs/3d-fpfh/bin/python3 -m app.live_server --watch outputs/live_inbox
 ```
-你的相机采集软件拍完照，只要把新文件保存到 `outputs/live_inbox/`，第 13 页会在 2 秒内自动拉取推理结果并播放完整重建与热力图动画。
+你的相机采集软件拍完照，只要把新文件保存到 `outputs/live_inbox/`，第 14 页会在 2 秒内自动拉取推理结果并播放完整重建与热力图动画。
 
 ### 离线兜底保障
-若现场未启动 `live_server`，直接双击打开 `presentation/3D_Preview.html` 翻到第 13 页，依然可以点击下方 4 组内置真实测试集样例（`thread/000`、`bent/013`、`hole/000`、`good/000`）完整演示五段式三维点云生成与异常热力图动画，确保答辩零翻车。
+若现场未启动 `live_server`，直接双击打开 `presentation/3D_Pre.html` 翻到第 14 页，依然可以点击下方 4 组内置真实测试集样例（`thread/000`、`bent/013`、`hole/000`、`good/000`）完整演示五段式三维点云生成与异常热力图动画，确保答辩零翻车。

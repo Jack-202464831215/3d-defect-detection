@@ -66,15 +66,15 @@ switch ($Mode) {
         $Inbox = Join-Path $RepoRoot "outputs\live_inbox"
         New-Item -ItemType Directory -Force -Path $Inbox | Out-Null
 
-        Write-Host "=== [3/3] 启动第 13 页本地实时推理服务 ($Category) ===" -ForegroundColor Green
+        Write-Host "=== [3/3] 启动第 14 页本地实时推理服务 ($Category) ===" -ForegroundColor Green
         $ServerProc = Start-Process -FilePath $Py `
             -ArgumentList "-m", "app.live_server", "--category", $Category, "--model-dir", "models/$Category", "--watch", "outputs/live_inbox", "--engine", $Engine `
             -WorkingDirectory $RepoRoot -PassThru
 
         Start-Sleep -Seconds 3
-        Start-Process "http://127.0.0.1:8765/#s13"
+        Start-Process "http://127.0.0.1:8765/#s14"
 
-        Write-Host "浏览器已打开第 13 页，即将弹出 Gemini 2 拍照窗（按空格键即可触发实时三维检测动画）..." -ForegroundColor Yellow
+        Write-Host "浏览器已打开第 14 页，即将弹出 Gemini 2 拍照窗（按空格键即可触发实时三维检测动画）..." -ForegroundColor Yellow
         try {
             if ($Legacy) {
                 & $Py scripts/capture_gemini2.py --backend $Backend --live --category $Category --inbox outputs/live_inbox --roi $Roi --legacy-refiner

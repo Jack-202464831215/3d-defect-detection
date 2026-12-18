@@ -1,4 +1,4 @@
-"""Lightweight local inference server & animation payload packer for Slide 13 live demo.
+"""Lightweight local inference server & animation payload packer for Slide 14 live demo.
 
 Supports:
   1. Aligned RGB + XYZ (.tiff/.tif + .png/.jpg) -> RGBD-2B dual-branch inference
@@ -41,6 +41,8 @@ from preprocessing.mvtec import Sample, extract_foreground_mask
 from preprocessing.station import SegConfig, build_frame, load_background
 
 ROOT = Path(__file__).resolve().parents[1]
+# 汇报页文件名：现行为 3D_Pre.html，旧名 3D_Preview.html 作为回退
+DECK_NAMES = ("3D_Pre.html", "3D_Preview.html")
 PREPROCESS_ID_V21 = "mvtec-v2-fg-p2.5-e1-j3"
 PAPER_RGB = np.array([247, 245, 240], dtype=np.uint8)
 
@@ -189,7 +191,7 @@ def pack_demo_payload(
     max_fg_pts: int = 5200,
     max_bg_pts: int = 2000,
 ) -> dict[str, Any]:
-    """Pack a real inference result into the compact JSON schema consumed by Slide 13."""
+    """Pack a real inference result into the compact JSON schema consumed by Slide 14."""
     rng = np.random.default_rng(7)
     fg_norm, bg_norm, keep_bg = _align_to_table_frame(fg_xyz, bg_xyz)
     bg_rgb_kept = bg_rgb[keep_bg] if len(keep_bg) else bg_rgb[:0]
@@ -806,10 +808,11 @@ def make_handler(engine: "LiveEngine | StationEngine", watch_dir: Path | None):
 
         def do_GET(self) -> None:
             path = self.path.split("?", 1)[0]
-            if path in {"/", "/index.html", "/3D_Preview.html"}:
-                deck = ROOT / "presentation" / "3D_Preview.html"
-                if not deck.is_file():
-                    self._send_json(404, {"ok": False, "error": "presentation/3D_Preview.html 未生成"})
+            if path in {"/", "/index.html"} | {f"/{name}" for name in DECK_NAMES}:
+                deck = next((ROOT / "presentation" / name for name in DECK_NAMES
+                             if (ROOT / "presentation" / name).is_file()), None)
+                if deck is None:
+                    self._send_json(404, {"ok": False, "error": f"presentation/ 下未找到汇报页（{' / '.join(DECK_NAMES)}）"})
                     return
                 raw = deck.read_bytes()
                 self.send_response(200)
@@ -867,7 +870,7 @@ def make_handler(engine: "LiveEngine | StationEngine", watch_dir: Path | None):
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="本地实时三维缺陷检测推理服务（配合第 13 页演示台）")
+    parser = argparse.ArgumentParser(description="本地实时三维缺陷检测推理服务（配合第 14 页演示台）")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--category", default="cable_gland")
@@ -891,7 +894,7 @@ def main() -> int:
         args.watch.mkdir(parents=True, exist_ok=True)
 
     server = ThreadingHTTPServer((args.host, args.port), make_handler(engine, args.watch))
-    url = f"http://{args.host}:{args.port}/#s13"
+    url = f"http://{args.host}:{args.port}/#s14"
     print(f"Live demo server ready: {url}", flush=True)
     if args.watch is not None:
         print(f"Watching camera inbox folder: {args.watch.resolve()}", flush=True)

@@ -53,8 +53,8 @@ point_scores + score_map + image_score
 ├── app/                  D 系统集成（接口契约、四模式 CLI、四联图、HTML/CSV 导出、实时推理服务 live_server.py）
 ├── evaluation/           E 正式评测模块（I-AUROC / P-AUROC / AUPRO、验证集 p95 阈值、消融）
 ├── modules/              A/B/C 适配器（将模块包装为统一契约）
-├── presentation/         13 页交互汇报页（3D_Preview.html，含第 13 页现场重建动画台）、构建脚本与矢量架构图
-├── 启动现场演示台.command macOS 一键双击启动本地实时推理服务并自动打开第 13 页演示台
+├── presentation/         14 页交互汇报页（3D_Pre.html，含第 14 页现场重建动画台）、构建脚本与矢量架构图
+├── 启动现场演示台.command macOS 一键双击启动本地实时推理服务并自动打开第 14 页演示台
 ├── models/               正式特征库（xyz_v2 / fpfh_v2 / rgb_v2 / rgbd_v2）与验证集阈值
 ├── docs/                 正式评测结果（formal_eval_p2.json 等）与自采建库指南（custom_data_guide.md）
 ├── requirements.txt      纯 3D 路线依赖（NumPy / SciPy / Open3D / scikit-learn / Matplotlib）
@@ -172,11 +172,11 @@ python -m detector.build_bank --method xyz
 OMP_NUM_THREADS=4 python -m detector.build_bank --method fpfh
 ```
 
-### 5.6 13 页汇报页与第 13 页三维点云重建动画使用说明
+### 5.6 14 页汇报页与第 14 页三维点云重建动画使用说明
 
 #### A. 离线查看（无需启动任何命令）
-直接双击打开 [presentation/3D_Preview.html](presentation/3D_Preview.html)（方向键 / 空格翻页，支持在地址栏加 `#s1`～`#s13` 直达指定页）。
-- **第 13 页《现场实拍与三维重建交互演示台》** 内置了 4 组真实测试集样本（`螺纹 thread/000`、`弯曲 bent/013`、`孔洞 hole/000`、`合格 good/000`），离线即可完整播放五段式动画：
+直接双击打开 [presentation/3D_Pre.html](presentation/3D_Pre.html)（方向键 / 空格翻页，支持在地址栏加 `#s1`～`#s14` 直达指定页）。
+- **第 14 页《现场实拍与三维重建交互演示台》** 内置了 4 组真实测试集样本（`螺纹 thread/000`、`弯曲 bent/013`、`孔洞 hole/000`、`合格 good/000`），离线即可完整播放五段式动画：
   1. **① 结构光采图**：俯视平面叠加条纹光带扫描；
   2. **② 点云生成**：2D 像素沿真实深度平滑生长为 3D 点云并切入三维视角；
   3. **③ 去桌面背景**：桌面平面点变为半透明向下剥离消隐，仅留纯净零件；
@@ -185,9 +185,10 @@ OMP_NUM_THREADS=4 python -m detector.build_bank --method fpfh
 - 画面下方支持 **「重播全流程」「暂停/继续」** 以及点击 5 个阶段按钮任意跳转。
 
 #### B. 现场导入本机文件实时检测（一键启动）
-由于浏览器无法直接运行本地 Open3D / PyTorch 模型，如需点击第 13 页 **「📂 从电脑选择文件并演示」** 对任意新扫描做实时推理，请先启动本地推理服务：
+由于浏览器无法直接运行本地 Open3D / PyTorch 模型，如需点击第 14 页 **「📂 从电脑选择文件并演示」** 对任意新扫描做实时推理，请先启动本地推理服务：
 
-- **macOS 一键启动（推荐）**：直接在 Finder 中双击根目录的 [启动现场演示台.command](启动现场演示台.command)（会自动加载模型并弹出浏览器直达 `http://127.0.0.1:8765/#s13`；若想从第 1 页封面开始演示，访问 `http://127.0.0.1:8765/` 即可）。
+- **macOS 一键启动（推荐）**：直接在 Finder 中双击根目录的 [启动现场演示台.command](启动现场演示台.command)（会自动加载模型并弹出浏览器直达 `http://127.0.0.1:8765/#s14`；若想从第 1 页封面开始演示，访问 `http://127.0.0.1:8765/` 即可）。
+- **Windows 一键启动**：首次在新电脑上先运行一次 `scripts/register_live_protocol.ps1` 注册协议，之后点第 14 页的「Start backend」即可。它调用 `scripts/launch_live_server.ps1`，先启动后端，再另开一个 Gemini 2 实拍取景窗口（`capture_gemini2.py --live`，空格拍照）。如果存在 `models/<类别>/station_model.npz`，按固定工位模式运行；后端已在运行时，只补开取景窗口。若不需要相机，可加 `-NoCamera` 参数。
 - **命令行启动**：
   ```bash
   OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1 python -m app.live_server --watch outputs/live_inbox
@@ -199,10 +200,11 @@ OMP_NUM_THREADS=4 python -m detector.build_bank --method fpfh
    - **单选 `xxx.tiff` 或 `.ply / .pcd` 点云** → 自动识别毫米/米单位、去桌面背景并执行 **FPFH-v2.1 纯 3D** 推理；
 2. **真机拍照零点击监听**：将 3D 相机软件导出的新扫描保存到 `outputs/live_inbox/`，页面在 2 秒内自动拉取推理结果并播放动画。
 
-#### C. 重新生成 13 页汇报页与自采件建库
+#### C. 重新生成汇报页与自采件建库
 ```bash
 OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1 python presentation/build_deck.py
 ```
+> 注意：现行的 14 页 `3D_Pre.html` 在生成后经过手工修订（第 10 页改进图已重画；第 12 页为新增的真机工位，其中轮廓模板图由 `models/gland_side/station_model.npz` 里的材料概率图渲染；图表里的英文代号改成了中文说明，多处文案已精简），`build_deck.py` 仍是旧的 13 页模板。重新运行会覆盖这些修订，请先把改动同步进构建脚本。配套讲稿见 [presentation/演示讲稿_15分钟.md](presentation/演示讲稿_15分钟.md)。
 自采 3D 打印件重采数据集、目录摆放与一键建库步骤详见 [docs/custom_data_guide.md](docs/custom_data_guide.md)。
 
 ---
@@ -276,7 +278,7 @@ j3 表示 3 mm 跳变过滤。2 px 边界带只在物体分数聚合时排除。
 2. **已知局限与工程边界**：
    - **单类别尺度适配**：当前 FPFH 半径（`3.2 / 9.5 mm`）与平面阈值（`2.5 mm`）针对 `cable_gland`（~8 cm 尺度）设定；迁移至尺寸差异较大的其他类别或结构光自采 3D 打印件时，需按物体物理尺度缩放半径并用正常样本重新建库。
    - **误报与漏检**：Mean 与 Max 共用逐像素等权融合热力图，区别仅在物体级聚合；在 21 帧正常测试件上均有 2 例误报（`Precision = 97.4%`），Max 在 `thread` 上仍漏检 3/22 件。
-   - **离线展示说明**：离线演示每类只取一帧，青色真值轮廓仅供对照（本地运行产物见 `outputs/p2_demo_mvtec/results.csv` 与 `outputs/p2_evidence/acceptance.txt`）。仓库内可直接查看：[13 页汇报页](presentation/3D_Preview.html) · [自采建库指南](docs/custom_data_guide.md)
+   - **离线展示说明**：离线演示每类只取一帧，青色真值轮廓仅供对照（本地运行产物见 `outputs/p2_demo_mvtec/results.csv` 与 `outputs/p2_evidence/acceptance.txt`）。仓库内可直接查看：[14 页汇报页](presentation/3D_Pre.html) · [自采建库指南](docs/custom_data_guide.md)
 
 ## 8. 团队分工
 
@@ -286,7 +288,7 @@ j3 表示 3 mm 跳变过滤。2 px 边界带只在物体分数聚合时排除。
 | B | `features/` | 体素法线与 69 维多尺度 FPFH+主轴坐标、128 维冻结 RGB（WideResNet50-2）、XYZ 基线与缓存 |
 | C | `detector/` | Coreset 特征库、LOF-5NN、2 px 边界抑制、验证集 Z-score 双分支融合、模型存取与单测 |
 | D | `app/` | 接口契约校验、四模式 CLI（xyz/fpfh/rgb/rgbd）、统一色标四联图、离线网页与实时推理服务 `live_server.py` |
-| E | `evaluation/` | 指标评测（I-AUROC / P-AUROC / AUPRO）、验证集 p95 阈值、消融与防泄漏核查、13 页汇报页 |
+| E | `evaluation/` | 指标评测（I-AUROC / P-AUROC / AUPRO）、验证集 p95 阈值、消融与防泄漏核查、14 页汇报页 |
 
 ---
 

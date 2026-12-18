@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 PORT="${PORT:-8765}"
 CATEGORY="${CATEGORY:-cable_gland}"
 WATCH_DIR="${WATCH_DIR:-outputs/live_inbox}"
-URL_DEMO="http://127.0.0.1:${PORT}/#s13"
+URL_DEMO="http://127.0.0.1:${PORT}/#s14"
 URL_COVER="http://127.0.0.1:${PORT}/"
 
 NO_OPEN=0
@@ -55,7 +55,7 @@ if curl -sf "http://127.0.0.1:${PORT}/api/health" >/dev/null 2>&1; then
   exit 0
 fi
 
-# 后台等待服务就绪后自动弹出默认浏览器（第 13 页）
+# 后台等待服务就绪后自动弹出默认浏览器（第 14 页）
 if [[ "$NO_OPEN" -eq 0 ]] && command -v open >/dev/null 2>&1; then
   (
     for _ in $(seq 1 60); do
